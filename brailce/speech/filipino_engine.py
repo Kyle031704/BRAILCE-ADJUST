@@ -974,20 +974,6 @@ class FilipinoEngine:
         ready = True
         if pending is not None:
             ready = pending.wait(timeout=max(0.0, float(max_wait)))
-        # One word: the neutral in-sentence recording (end form), same voice and tone as
-        # the words of a sentence. The isolated word_*.wav is ~6 semitones higher and
-        # sounds excited; "ano" alone must sound neutral ("ano?" still rises).
-        if len(key.split()) == 1 and get_filipino_end_word_path(key):
-            fd, one_wav = tempfile.mkstemp(prefix="brailce_word_", suffix=".wav")
-            os.close(fd)
-            try:
-                if self._play_offline_concatenated_sentence(key, one_wav):
-                    return AudioDeviceCoordinator.play_wav_file(one_wav, owner="filipino", timeout=10.0)
-            finally:
-                try:
-                    os.remove(one_wav)
-                except OSError:
-                    pass
         # Still synthesizing after max_wait (slow internet): don't start a second
         # synthesis; use what is cached, else the offline fallbacks below.
         path = self._resolve_audio(text, allow_ai_cache=allow_ai_cache, synthesize=ready)
@@ -1365,29 +1351,17 @@ class FilipinoEngine:
         period_ms = float(max(220, getattr(self, "sentence_pause_ms", 260)))
 
         # (clip, pause wanted after it in ms, measured voiced-to-voiced)
-        from brailce.speech import prosody
-
         items: List[Tuple[np.ndarray, float]] = []
-        for sentence, end_punct in prosody.split_sentences(text):
+        sentences = [x for x in re.split(r"[.!?\n]+", text) if x.strip()]
+        for sentence in sentences:
             clauses = [c for c in re.split(r"[,;:]+", sentence) if c.strip()]
-            clause_words = [normalize_for_sherpa_filipino(c).split() for c in clauses]
-            all_words = [w for ws in clause_words for w in ws]
-            # Sentence intonation: words are stored neutral; a statement just ends on the
-            # (slightly lower) end form, a question gets its tone here with PSOLA.
-            kind = prosody.sentence_kind(sentence + end_punct, all_words)
-            contours = prosody.word_contours(kind, len(all_words))
-            k = 0
-            for ci, words in enumerate(clause_words):
+            for ci, clause in enumerate(clauses):
+                words = normalize_for_sherpa_filipino(clause).split()
                 for wi, w in enumerate(words):
-                    last = ci == len(clauses) - 1 and wi == len(words) - 1
-                    # a rising yes/no question must not end on the falling end form
-                    clip = self._word_clip(w, sentence_final=last and kind != "yesno")
-                    contour = contours[k]
-                    k += 1
+                    final = ci == len(clauses) - 1 and wi == len(words) - 1
+                    clip = self._word_clip(w, sentence_final=final)
                     if clip is None or clip.size == 0:
                         continue
-                    if kind != "statement" and ((kind == "wh" and k == 1) or last):
-                        clip = prosody.psola(clip, sr, contour)
                     items.append((clip, word_ms))
                 if items:
                     items[-1] = (items[-1][0], period_ms if ci == len(clauses) - 1 else comma_ms)

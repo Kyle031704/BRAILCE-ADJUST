@@ -154,3 +154,18 @@ def test_pauses_are_even_although_clips_have_different_edge_silence(tmp_path):
     gaps = [(edges[i + 1] - edges[i]) / sr for i in range(1, len(edges) - 1, 2)]
     assert len(gaps) == 2
     assert abs(gaps[0] - gaps[1]) < 0.006            # same pause between every two words
+
+
+def test_offline_only_never_synthesizes_online(tmp_path):
+    _bank(str(tmp_path), ["bakit", "nga", "ba"], ["bakit", "nga"])
+    eng = FilipinoEngine()
+    FilipinoEngine.offline_only = True
+    try:
+        with patch("brailce.speech.filipino_engine._find_filipino_audio_dir", return_value=str(tmp_path)), \
+             patch("brailce.speech.filipino_engine.is_internet_available", return_value=True), \
+             patch.object(eng, "synthesize_to_wav", return_value=True) as online, \
+             patch("brailce.speech.filipino_engine.AudioDeviceCoordinator.play_wav_file", return_value=True):
+            assert eng.speak_filipino("bakit nga ba") is True
+        online.assert_not_called()
+    finally:
+        FilipinoEngine.offline_only = False
