@@ -242,17 +242,20 @@ class AIAssistantMode(BaseMode):
                 self.app.speech.speak_character(char_val)
 
     def _handle_backspace(self) -> None:
-        """Handle backspace silently without clicks, beeps, or vocal announcements."""
+        """Remove the last character and say which one was removed ("deleted, a" / "binura, ey")."""
         if not self.state.ai_query_buffer:
             if self.app.display:
                 from brailce.i18n.strings import get_string
                 self.app.display.show_status(get_string("BUFFER_EMPTY", self.state.language))
             return
 
+        removed = self.state.ai_query_buffer[-1]
         self.state.ai_query_buffer = self.state.ai_query_buffer[:-1]
         if self.app.display:
             self.app.display.show_character("Backspace")
             self.app.display.show_text_buffer(self.state.ai_query_buffer)
+        if self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
+            self.app.speech.speak_deleted(removed)
 
     def _handle_clear(self) -> None:
         """Handle clear button press."""

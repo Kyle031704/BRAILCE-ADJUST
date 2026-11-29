@@ -214,7 +214,7 @@ class MathMode(BaseMode):
         logger.info("MathMode: SPACE")
 
     def _handle_backspace(self) -> None:
-        """Remove last character silently without clicks, beeps, or vocal announcements."""
+        """Remove the last character and say which one was removed ("deleted, plus" / "binura, ...")."""
         removed = self.state.backspace_math()
         lang = self.state.language if self.state else "en"
         from brailce.i18n.strings import get_string
@@ -225,7 +225,9 @@ class MathMode(BaseMode):
             else:
                 self.app.display.show_status(get_string("BUFFER_EMPTY", lang))
 
-        if self.app.speech and self.app.config.get("speech", "speak_control_events", default=False):
+        if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
+            self.app.speech.speak_deleted(removed)
+        elif self.app.speech and self.app.config.get("speech", "speak_control_events", default=False):
             self.app.speech.speak(get_string("BUFFER_EMPTY", lang) if not removed else "backspace")
 
         logger.info("MathMode: BACKSPACE (removed: %r)", removed)

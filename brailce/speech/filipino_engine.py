@@ -695,6 +695,127 @@ def filipino_speech_text(text: str) -> str:
     return re.sub(r"[ \t]+", " ", s).strip()
 
 
+# ---------------------------------------------------------------------------
+# Offline sentence bank: whole Filipino sentences pre-rendered on the PC with the
+# Blessica voice (tools/prerender_filipino_bank.py), stored as the voice's own MP3
+# in audio/filipino/sentences/<key>.mp3 (about 8x smaller than WAV). Played offline:
+# decoded once to a WAV in the temp folder.
+# ---------------------------------------------------------------------------
+SENTENCE_BANK_SUBDIR = "sentences"
+_RUNTIME_SENTENCE_DIR = os.path.join(tempfile.gettempdir(), "brailce_sentences")
+_RUNTIME_SENTENCE_MAX_FILES = 400
+
+
+def split_filipino_sentences(text: str) -> List[str]:
+    """Split text at sentence ends (. ! ? or a new line), keeping the punctuation.
+    The render tool and the device use this same split, so keys match."""
+    if not text:
+        return []
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def sentence_bank_key(text: str) -> str:
+    """Bank file name for a sentence: sha1 of its normalized words, so spacing,
+    capitals and punctuation differences between call sites don't matter."""
+    norm = normalize_for_sherpa_filipino(text) or (text or "").strip().lower()
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()
+
+
+def get_sentence_bank_mp3(text: str) -> Optional[str]:
+    """Path of the pre-rendered MP3 for this exact sentence, or None."""
+    if not text or not text.strip():
+        return None
+    path = os.path.join(_find_filipino_audio_dir(), SENTENCE_BANK_SUBDIR, sentence_bank_key(text) + ".mp3")
+    return path if os.path.isfile(path) else None
+
+
+def edge_blessica_mp3(text: str, timeout: float = 12.0) -> Optional[bytes]:
+    """Whole-sentence MP3 from fil-PH-BlessicaNeural (needs internet). Digits become
+    Tagalog number words with linkers first ("tatlong pangkat")."""
+    clean = filipino_speech_text((text or "").strip())
+    if not clean:
+        return None
+    import asyncio
+    import edge_tts
+
+    async def _run():
+        comm = edge_tts.Communicate(
+            clean,
+            "fil-PH-BlessicaNeural",
+            rate="-5%",
+            connect_timeout=6,
+            receive_timeout=10,
+        )
+        data = bytearray()
+
+        async def _stream():
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    data.extend(chunk["data"])
+            return bytes(data)
+
+        return await asyncio.wait_for(_stream(), timeout=timeout)
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(_run()) or None
+    finally:
+        loop.close()
+
+
+def decode_blessica_mp3(audio_bytes: bytes, out_wav_path: str) -> bool:
+    """Blessica MP3 -> 22050 Hz mono 16-bit WAV, trimmed and loudness-standardized
+    like every other bank sound."""
+    if not audio_bytes:
+        return False
+    import miniaudio
+
+    # Ask for mono at the bank rate. miniaudio.decode() defaults to 2 channels at
+    # 44100 Hz; reading that interleaved stereo as mono doubled the length, so
+    # Filipino sentences played at half speed, an octave too low.
+    dec = miniaudio.decode(audio_bytes, nchannels=1, sample_rate=TARGET_SAMPLE_RATE)
+    samples = np.array(dec.samples, dtype=np.float64)
+    if dec.sample_rate != TARGET_SAMPLE_RATE:
+        samples = _fft_resample(samples, int(round(len(samples) * TARGET_SAMPLE_RATE / dec.sample_rate)))
+    pcm_int16 = np.clip(np.round(samples), -32767, 32767).astype(np.int16)
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav_path)), exist_ok=True)
+    with wave.open(out_wav_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(TARGET_SAMPLE_RATE)
+        wf.writeframes(pcm_int16.tobytes())
+    if os.path.isfile(out_wav_path) and os.path.getsize(out_wav_path) > 1000:
+        return standardize_wav_file(
+            out_wav_path,
+            target_sr=TARGET_SAMPLE_RATE,
+            pre_ms=DEFAULT_PRE_SILENCE_MS,
+            post_ms=DEFAULT_POST_SILENCE_MS,
+        )
+    return False
+
+
+def _runtime_sentence_path(name: str) -> str:
+    os.makedirs(_RUNTIME_SENTENCE_DIR, exist_ok=True)
+    return os.path.join(_RUNTIME_SENTENCE_DIR, name)
+
+
+def _prune_runtime_sentences() -> None:
+    """Keep the temp folder of decoded/joined sentences small."""
+    try:
+        files = [os.path.join(_RUNTIME_SENTENCE_DIR, f) for f in os.listdir(_RUNTIME_SENTENCE_DIR)]
+        if len(files) <= _RUNTIME_SENTENCE_MAX_FILES:
+            return
+        files.sort(key=lambda p: os.path.getmtime(p))
+        for p in files[: len(files) - _RUNTIME_SENTENCE_MAX_FILES]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def normalize_for_sherpa_filipino(text: str) -> str:
     """
     Normalize text for sherpa-onnx Filipino VITS TTS:
@@ -933,7 +1054,97 @@ class FilipinoEngine:
         if synthesize and not FilipinoEngine.offline_only and self.synthesize_to_wav(trimmed, target_wav, allow_offline=False):
             if os.path.isfile(target_wav) and os.path.getsize(target_wav) > 1000:
                 return target_wav
+
+        # 6. Offline sentence bank: the whole text, or every sentence of it with at
+        # least one pre-rendered (natural) sentence; the rest are stitched words.
+        return self._bank_sentences_wav(trimmed)
+
+    def _bank_sentence_wav(self, sentence: str) -> Optional[str]:
+        """One pre-rendered bank sentence as a playable WAV (decoded once to temp)."""
+        mp3 = get_sentence_bank_mp3(sentence)
+        if not mp3:
+            return None
+        out = _runtime_sentence_path(os.path.basename(mp3)[:-4] + ".wav")
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            return out
+        tmp = out + ".part"
+        try:
+            with open(mp3, "rb") as f:
+                data = f.read()
+            if decode_blessica_mp3(data, tmp):
+                os.replace(tmp, out)
+                _prune_runtime_sentences()
+                return out
+        except Exception as exc:
+            logger.warning("FilipinoEngine: cannot decode bank sentence %s: %s", mp3, exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         return None
+
+    def _bank_sentences_wav(self, text: str) -> Optional[str]:
+        """
+        Text from the offline sentence bank:
+        - the whole text is one bank entry -> that recording;
+        - several sentences, at least one in the bank -> bank sentences joined with
+          the sentence pause; a sentence not in the bank is stitched from words.
+        None when no sentence is in the bank (the caller then stitches everything).
+        """
+        whole = self._bank_sentence_wav(text)
+        if whole:
+            logger.info("FilipinoEngine: bank sentence for %r", text)
+            return whole
+        sentences = split_filipino_sentences(text)
+        if len(sentences) < 2:
+            return None
+        paths = [self._bank_sentence_wav(s) for s in sentences]
+        if not any(paths):
+            return None
+
+        sr = TARGET_SAMPLE_RATE
+        pause = int(sr * max(220, getattr(self, "sentence_pause_ms", 380)) / 1000.0)
+        clips: List[np.ndarray] = []
+        for sentence, path in zip(sentences, paths):
+            clip = None
+            if path:
+                clip = self._read_clip(path)
+            else:
+                fd, tmp = tempfile.mkstemp(prefix="brailce_stitch_", suffix=".wav")
+                os.close(fd)
+                try:
+                    if self._play_offline_concatenated_sentence(sentence, tmp):
+                        clip = self._read_clip(tmp)
+                finally:
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+            if clip is not None and clip.size:
+                clips.append(clip)
+        if not clips:
+            return None
+
+        pieces: List[np.ndarray] = []
+        for i, clip in enumerate(clips):
+            pieces.append(clip)
+            if i < len(clips) - 1:
+                gap = pause - self._quiet_edges(clip)[1] - self._quiet_edges(clips[i + 1])[0]
+                pieces.append(np.zeros(max(int(sr * 0.05), gap)))
+        out = _runtime_sentence_path("join_" + sentence_bank_key(text) + ".wav")
+        pcm = np.clip(np.round(np.concatenate(pieces)), -32767, 32767).astype(np.int16)
+        try:
+            with wave.open(out, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+        except Exception as exc:
+            logger.warning("FilipinoEngine: cannot write joined sentence: %s", exc)
+            return None
+        _prune_runtime_sentences()
+        logger.info("FilipinoEngine: %d/%d bank sentences for %r", sum(1 for p in paths if p), len(paths), text)
+        return out
 
 
     def prefetch(self, text: str) -> None:
@@ -1055,74 +1266,11 @@ class FilipinoEngine:
         """
         if not text:
             return False
-        # Digits -> Filipino number words with linkers, so the voice says
-        # "tatlong pangkat" instead of reading "3" in English or without the linker.
-        clean = filipino_speech_text(text.strip())
-        if not clean:
-            return False
         try:
-            import asyncio
-            import edge_tts
-            import miniaudio
-            import numpy as np
-
-            async def _run():
-                comm = edge_tts.Communicate(
-                    clean,
-                    "fil-PH-BlessicaNeural",
-                    rate="-5%",
-                    connect_timeout=6,
-                    receive_timeout=10,
-                )
-                data = bytearray()
-                async def _stream():
-                    async for chunk in comm.stream():
-                        if chunk["type"] == "audio":
-                            data.extend(chunk["data"])
-                    return bytes(data)
-                return await asyncio.wait_for(_stream(), timeout=12.0)
-
-            loop = asyncio.new_event_loop()
-            try:
-                audio_bytes = loop.run_until_complete(_run())
-            finally:
-                loop.close()
-
-            if not audio_bytes:
-                return False
-
-            # Ask for mono at the bank rate. miniaudio.decode() defaults to 2 channels at
-            # 44100 Hz; reading that interleaved stereo as mono doubled the length, so
-            # Filipino sentences played at half speed, an octave too low.
-            dec = miniaudio.decode(audio_bytes, nchannels=1, sample_rate=TARGET_SAMPLE_RATE)
-            samples = np.array(dec.samples, dtype=np.float64)
-            sr = dec.sample_rate
-
-            target_sr = TARGET_SAMPLE_RATE  # 22050
-            if sr != target_sr:
-                target_len = int(round(len(samples) * target_sr / sr))
-                samples = _fft_resample(samples, target_len)
-                sr = target_sr
-
-            pcm_int16 = np.clip(np.round(samples), -32767, 32767).astype(np.int16)
-            os.makedirs(os.path.dirname(os.path.abspath(out_wav_path)), exist_ok=True)
-            with wave.open(out_wav_path, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(target_sr)
-                wf.writeframes(pcm_int16.tobytes())
-
-            if os.path.isfile(out_wav_path) and os.path.getsize(out_wav_path) > 1000:
-                return standardize_wav_file(
-                    out_wav_path,
-                    target_sr=target_sr,
-                    pre_ms=DEFAULT_PRE_SILENCE_MS,
-                    post_ms=DEFAULT_POST_SILENCE_MS,
-                )
+            return decode_blessica_mp3(edge_blessica_mp3(text) or b"", out_wav_path)
         except Exception as exc:
             logger.debug("Edge-TTS fil-PH-BlessicaNeural synthesis failed for %r: %s", text, exc)
             return False
-        return False
 
     def synthesize_to_wav(self, text: str, out_wav_path: str, allow_offline: bool = True) -> bool:
         """

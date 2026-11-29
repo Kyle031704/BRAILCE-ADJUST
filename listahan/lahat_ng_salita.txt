@@ -7,9 +7,12 @@ hindi na kailangan ng internet).
 Paalala:
 - ENGLISH: kahit anong English na salita ay kayang bigkasin ng Piper voice
   nang offline. Ang nasa listahan ay ang mga naka-save na (pinakamabilis).
-- FILIPINO: ang salitang wala sa listahan ay kinukuha sa internet
-  (Blessica voice) at sine-save para sa susunod. Kapag walang internet,
-  English voice ang babasa nito.
+- FILIPINO: offline lang ang device. Ang salitang wala sa listahan ay
+  binabasa ng offline MMS voice (mas malalim, hindi kasing linaw).
+- FILIPINO NA PANGUNGUSAP: may buong recording (natural ang tono) ang
+  battery at volume 0-100, mga mensahe ng device, at Math (dagdag/bawas
+  0-20, ulit/hatiin hanggang 10x10, 'Kaya ang sagot ay N' hanggang 1000).
+  Ang ibang pangungusap ay binubuo mula sa mga salita sa listahan.
 - Lahat ng titik (A-Z, N-tilde) at numero (0-9) ay may sariling recording.
 
 FILIPINO (2776 salita)
@@ -478,23 +481,6 @@ wikang            with              yakap             yaman             yamang  
 yang              yaon              yata              yelo              yon               you
 yumakap           yun               yung              zero
 
-ENGLISH (105 salita)
+ENGLISH (0 salita)
 ------------------------------------------------------------
-1234567890        aa                abc               apostrophe        apple             asdfghjklqwertyuiop
-b                 bb                bc                berd              blue              blx
-bought            box               bpe               brailce           braille           brought
-by                c                 ca                cc                cca               cccc
-charles           colon             da                david             days              dooh
-door              egg               eh                el                er                gate
-gay               gol               gold              hahahahah         hat               hello
-his               hlm               hoad              hom               home              how
-idje              ilang             in                into              is                jai
-jump              just              k                 key               kidding           laic
-lase              lke               lo                love              lupa              m
-many              mob               monday            money             nest              opo
-or                oy                pleas             please            pnmx              pp
-probbe            prone             quiz              quote             qwert             rain
-rkin              road              ronald            semicolon         ship              siz
-st                tree              tubig             unknown           vase              was
-water             week              what              when              where             wifb
-wind              world             xcdvedoplwpfrdklkcxcdvedoplwpfrdklkckde3qqpwpooooooooooo
+

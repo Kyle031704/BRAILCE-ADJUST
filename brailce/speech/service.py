@@ -266,6 +266,37 @@ class SpeechService(SpeechEngine):
         with self._lock:
             self._character_engine.speak(normalized, interrupt=False)
 
+    # Backspace feedback: the word said before the removed character.
+    DELETED_WORD = {"en": "deleted", "fil": "binura"}
+    SPACE_WORD = {"en": "space", "fil": "ispeys"}
+
+    def speak_deleted(self, character: str) -> None:
+        """
+        Backspace feedback: "deleted, a" (English) / "binura, ey" (Filipino), so the
+        user hears which character was removed. In Filipino the word and the letter
+        both go on the single Filipino worker; in English both go on the character
+        engine. Either way they play in order. Space is said as "space" / "ispeys".
+        """
+        if not character or self._behavior == "completed_text_only":
+            return
+
+        if self._language == "fil":
+            self.speak_word_clean(self.DELETED_WORD["fil"])
+            if character == " ":
+                self.speak_word_clean(self.SPACE_WORD["fil"])
+            else:
+                self.speak_character(character)
+            # Recorded last: the calls above record their own parts
+            self._record_utterance("deleted", character, {"character": character, "lang": "fil"})
+            return
+
+        spoken = "space." if character == " " else normalize_for_piper(character, is_character=True)
+        self._record_utterance("deleted", spoken or character, {"character": character})
+        with self._lock:
+            self._character_engine.speak(self.DELETED_WORD["en"] + ".", interrupt=False)
+            if spoken:
+                self._character_engine.speak(spoken, interrupt=False)
+
     def speak_word_now(self, word: str, max_wait: float = 6.0) -> bool:
         """Speak a word and return only after it has played (Scanner readout).
         Filipino: bypasses the async queue so nothing queued later can drop it, and
@@ -385,6 +416,12 @@ class SpeechService(SpeechEngine):
             if interrupt:
                 self.stop()
             return AudioDeviceCoordinator.play_wav_file(cached_wav, owner="neural_female", timeout=30.0)
+
+        # Offline device: never wait for an online voice; the Filipino engine plays
+        # the offline sentence bank / word bank instead.
+        from brailce.speech.filipino_engine import FilipinoEngine
+        if FilipinoEngine.offline_only:
+            return False
 
         # Synthesize via edge-tts (fil-PH-BlessicaNeural) with high volume gain
         try:
@@ -585,6 +622,8 @@ class SpeechService(SpeechEngine):
             self.speak_character(kwargs.get("character", text))
         elif kind == "word":
             self.speak_word(kwargs.get("word", text))
+        elif kind == "deleted":
+            self.speak_deleted(kwargs.get("character", text))
         else:
             self.speak_text(text, interrupt=True)
 

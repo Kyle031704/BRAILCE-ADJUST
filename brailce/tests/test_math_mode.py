@@ -92,7 +92,7 @@ class TestMathMode:
 
         assert mock_app.state.math_buffer == "5"
         mock_app.display.show_character.assert_called_with("Backspace")
-        mock_app.speech.speak.assert_called_with("backspace")
+        mock_app.speech.speak_deleted.assert_called_once_with("+")
 
     def test_handle_clear(self, math_mode: MathMode, mock_app: BrailceApp) -> None:
         mock_app.state.math_buffer = "12+5"

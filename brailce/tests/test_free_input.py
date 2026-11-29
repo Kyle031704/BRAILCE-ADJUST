@@ -101,7 +101,8 @@ class TestFreeInputMode:
         free_input_mode.handle_event(event)
 
         mock_app.display.show_character.assert_called_once_with("Backspace")
-        mock_app.speech.speak.assert_called_once_with("backspace")
+        mock_app.speech.speak_deleted.assert_called_once_with("B")
+        mock_app.speech.speak.assert_not_called()
 
     def test_handle_backspace_empty(self, free_input_mode: FreeInputMode, mock_app: BrailceApp) -> None:
         """Test backspace button logic when buffer is empty."""

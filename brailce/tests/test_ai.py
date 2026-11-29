@@ -112,6 +112,7 @@ class TestAIAssistantMode:
         
         assert mock_app.state.ai_query_buffer == "H"
         mock_app.display.show_character.assert_called_once_with("Backspace")
+        mock_app.speech.speak_deleted.assert_called_once_with("i")
 
     def test_handle_clear(self, ai_mode: AIAssistantMode, mock_app: BrailceApp) -> None:
         event = InputEvent(EventType.CLEAR_PRESSED)

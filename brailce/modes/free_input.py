@@ -253,9 +253,9 @@ class FreeInputMode(BaseMode):
             self.app.display.show_text_buffer("")
 
     def _handle_backspace(self) -> None:
-        """Handle backspace button press without producing clicks, beeps, or vocal announcements."""
+        """Remove the last character and say which one was removed ("deleted, a" / "binura, ey")."""
         removed = self.state.backspace()
-        
+
         if self.app.display:
             if removed:
                 self.app.display.show_character("Backspace")
@@ -263,7 +263,9 @@ class FreeInputMode(BaseMode):
             else:
                 self.app.display.show_status("Buffer empty")
 
-        if self.app.speech and self.app.config.get("speech", "speak_control_events", default=False):
+        if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
+            self.app.speech.speak_deleted(removed)
+        elif self.app.speech and self.app.config.get("speech", "speak_control_events", default=False):
             self.app.speech.speak("backspace")
 
         logger.info("FreeInput: BACKSPACE (removed: %r)", removed)
