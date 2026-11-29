@@ -1,0 +1,340 @@
+BRAILCE - MGA PANGUNGUSAP NA NATURAL ANG BIGKAS (Free Input / AI)
+============================================================
+
+I-type nang eksakto ang mga salita (hindi mahalaga ang malaki/maliit na titik
+at bantas). Kapag eksakto, buong recording ang maririnig: natural ang tono.
+Kapag iba ang mga salita, pinagdugtong-dugtong na salita ang maririnig.
+
+Kabuuan: 306 pangungusap
+
+PAGBATI AT MAGAGALANG NA SALITA
+  Magandang umaga po.
+  Magandang umaga.
+  Magandang tanghali po.
+  Magandang hapon po.
+  Magandang hapon.
+  Magandang gabi po.
+  Magandang gabi.
+  Kumusta ka?
+  Kumusta po kayo?
+  Mabuti naman ako.
+  Mabuti naman po ako.
+  Mabuti naman, salamat.
+  Salamat.
+  Salamat po.
+  Maraming salamat.
+  Maraming salamat po.
+  Walang anuman.
+  Walang anuman po.
+  Paalam.
+  Paalam na po.
+  Hanggang sa muli.
+  Ingat ka.
+  Ingat po kayo.
+  Pasensya na.
+  Pasensya na po.
+  Patawad.
+  Patawad po.
+  Paumanhin po.
+  Pakiusap.
+  Pakiulit po.
+  Opo.
+  Hindi po.
+  Oo.
+  Hindi.
+  Tulong!
+  Tulungan mo ako.
+  Tulungan po ninyo ako.
+  Maligayang kaarawan!
+  Maligayang pasko!
+  Manigong bagong taon!
+
+PAGPAPAKILALA
+  Ako si Juan.
+  Ako si Maria.
+  Ano ang pangalan mo?
+  Ano po ang pangalan ninyo?
+  Ilang taon ka na?
+  Pitong taon na ako.
+  Anim na taon na ako.
+  Walong taon na ako.
+  Taga saan ka?
+  Taga Pilipinas ako.
+  Ako ay isang mag-aaral.
+  Ako ay nasa unang baitang.
+  Ako ay Pilipino.
+  Ikinagagalak kitang makilala.
+
+MGA TANONG
+  Ano ito?
+  Ano iyan?
+  Ano iyon?
+  Sino ka?
+  Sino siya?
+  Sino ang guro mo?
+  Nasaan ka?
+  Nasaan ang nanay mo?
+  Saan ka pupunta?
+  Saan ka nakatira?
+  Kailan ka uuwi?
+  Bakit ka umiiyak?
+  Bakit?
+  Paano?
+  Ilan?
+  Magkano ito?
+  Anong oras na?
+  Anong araw ngayon?
+  Kumain ka na ba?
+  Kumain ka na?
+  Gutom ka na ba?
+  Nauuhaw ka ba?
+  Pagod ka na ba?
+  Handa ka na ba?
+  Naiintindihan mo ba?
+  Gusto mo ba ito?
+  Ano ang gusto mo?
+  Ano ang paborito mong kulay?
+  Ano ang paborito mong pagkain?
+  Ano ang paborito mong hayop?
+  Puwede ba akong magtanong?
+  Puwede po ba akong lumabas?
+  Puwede po ba akong uminom ng tubig?
+  Puwede po ba akong pumunta sa banyo?
+
+PAARALAN AT PAG-AARAL
+  Pumapasok ako sa paaralan.
+  Pupunta ako sa paaralan.
+  Masaya akong mag-aral.
+  Gusto kong mag-aral.
+  Nag-aaral ako ng Braille.
+  Marunong akong magbasa ng Braille.
+  Marunong na akong magbasa.
+  Marunong na akong sumulat.
+  Mahal ko ang aking guro.
+  Mabait ang aking guro.
+  Ang guro ay nagtuturo.
+  Nakikinig ako sa guro.
+  Makinig tayo.
+  Tahimik po tayo.
+  Umupo tayo.
+  Tumayo tayo.
+  Magbasa tayo.
+  Magsulat tayo.
+  Magbilang tayo.
+  Kumanta tayo.
+  Maglaro tayo.
+  Tapos na ako.
+  Hindi ko alam.
+  Alam ko na.
+  Naiintindihan ko na.
+  Hindi ko naiintindihan.
+  Mahirap ito.
+  Madali lang ito.
+  Kaya ko ito.
+  Kaya natin ito.
+  Subukan natin ulit.
+  Ang galing mo!
+  Magaling!
+  Tama!
+  Mali.
+  Tama ang sagot.
+  Mali ang sagot.
+  Isa, dalawa, tatlo.
+  Ito ang aking aklat.
+  Ito ang aking lapis.
+  Ito ang aking papel.
+  Nasaan ang aking lapis?
+  Nasaan ang aking aklat?
+  Nawala ang aking lapis.
+  Pahiram ng lapis.
+  Pahiram po ng lapis.
+  Ang aklat ay nasa mesa.
+  Ang bag ay nasa upuan.
+  Malinis ang aming silid-aralan.
+  Maraming bata sa paaralan.
+  Ang kaibigan ko ay mabait.
+  Siya ang aking kaibigan.
+  Magkaibigan kami.
+
+PAMILYA AT TAHANAN
+  Mahal ko ang aking pamilya.
+  Mahal ko ang aking nanay.
+  Mahal ko ang aking tatay.
+  Mahal ko ang nanay at tatay ko.
+  Mahal kita.
+  Mahal kita, nanay.
+  Mahal kita, tatay.
+  Ito ang aking nanay.
+  Ito ang aking tatay.
+  Ito ang aking kapatid.
+  Ito ang aking lola.
+  Ito ang aking lolo.
+  Si nanay ay nagluluto.
+  Si tatay ay nagtatrabaho.
+  Si ate ay nag-aaral.
+  Si kuya ay naglalaro.
+  May dalawa akong kapatid.
+  May isa akong kapatid.
+  Ako ang bunso.
+  Masaya ang aming pamilya.
+  Malaki ang aming bahay.
+  Maliit ang aming bahay.
+  Nasa bahay ako.
+  Uuwi na ako.
+  Nandito na ako.
+  Tutulungan kita.
+  Tumutulong ako sa bahay.
+  Naglilinis ako ng bahay.
+
+PAGKAIN AT INUMIN
+  Gutom na ako.
+  Busog na ako.
+  Nauuhaw ako.
+  Kumain na ako.
+  Kakain na tayo.
+  Kain na tayo.
+  Masarap ang pagkain.
+  Masarap ito.
+  Gusto ko ng tubig.
+  Gusto ko ng gatas.
+  Gusto ko ng kanin.
+  Gusto ko ng tinapay.
+  Gusto ko ng prutas.
+  Gusto ko ng mangga.
+  Gusto ko ng saging.
+  Uminom ka ng tubig.
+  Kumain ka ng gulay.
+  Kumakain ako ng gulay.
+  Masustansya ang gulay.
+  Matamis ang mangga.
+  Maasim ang kalamansi.
+  Mainit ang sabaw.
+  Malamig ang tubig.
+
+HAYOP
+  Ang aso ay tumatahol.
+  Ang pusa ay ngumingiyaw.
+  Ang ibon ay lumilipad.
+  Ang isda ay lumalangoy.
+  Ang manok ay tumitilaok.
+  Ang baka ay kumakain ng damo.
+  Ang kalabaw ay malakas.
+  Ang kabayo ay tumatakbo.
+  Ang palaka ay tumatalon.
+  Ang pagong ay mabagal.
+  Ang kuneho ay mabilis.
+  Ang elepante ay malaki.
+  Ang langgam ay maliit.
+  May aso ako.
+  May pusa ako.
+  Mabait ang aking aso.
+  Malambot ang pusa.
+  Gusto ko ng aso.
+  Gusto ko ng pusa.
+
+KULAY AT HUGIS
+  Pula ang mansanas.
+  Dilaw ang saging.
+  Berde ang dahon.
+  Asul ang langit.
+  Puti ang ulap.
+  Itim ang buhok ko.
+  Kulay kahel ang dalandan.
+  Bilog ang bola.
+  Ang paborito kong kulay ay pula.
+  Ang paborito kong kulay ay asul.
+  Ang paborito kong kulay ay dilaw.
+  Ang paborito kong kulay ay berde.
+
+PANAHON AT KALIKASAN
+  Mainit ngayon.
+  Malamig ngayon.
+  Umuulan.
+  Umuulan ngayon.
+  Maaraw ngayon.
+  Mahangin ngayon.
+  May bagyo.
+  Maganda ang panahon.
+  Sumisikat ang araw.
+  Lumulubog ang araw.
+  Maliwanag ang buwan.
+  Maraming bituin sa langit.
+  Ang araw ay mainit.
+  Ang ulan ay malamig.
+  Berde ang mga puno.
+  Maganda ang bulaklak.
+  Mabango ang bulaklak.
+  Alagaan natin ang kalikasan.
+  Itapon ang basura sa tamang lalagyan.
+
+ARAW AT ORAS
+  Ngayon ay Lunes.
+  Ngayon ay Martes.
+  Ngayon ay Miyerkules.
+  Ngayon ay Huwebes.
+  Ngayon ay Biyernes.
+  Ngayon ay Sabado.
+  Ngayon ay Linggo.
+  Bukas ay walang pasok.
+  May pasok bukas.
+  Gabi na.
+  Umaga na.
+  Matulog na tayo.
+  Gising na ako.
+  Maaga akong gumising.
+
+DAMDAMIN AT KATAWAN
+  Masaya ako.
+  Malungkot ako.
+  Galit ako.
+  Takot ako.
+  Pagod ako.
+  Antok na ako.
+  Inaantok na ako.
+  Masaya ako ngayon.
+  Masaya akong makita ka.
+  Nagugutom ako.
+  Masakit ang ulo ko.
+  Masakit ang tiyan ko.
+  Masakit ang ngipin ko.
+  May sakit ako.
+  Magaling na ako.
+  Okay lang ako.
+  Huwag kang umiyak.
+  Huwag kang matakot.
+  Huwag kang mag-alala.
+  Kaya mo iyan.
+  Nandito lang ako.
+  Hugasan ang kamay.
+  Maghugas tayo ng kamay.
+  Magsipilyo tayo.
+  Maligo ka na.
+
+LARO AT GAWAIN
+  Maglaro tayo sa labas.
+  Gusto kong maglaro.
+  Tumakbo tayo.
+  Tumalon tayo.
+  Sumayaw tayo.
+  Kumanta tayo ng awit.
+  Ikaw naman.
+  Ako naman.
+  Sandali lang.
+  Hintayin mo ako.
+  Halika rito.
+  Dito ka lang.
+  Tara na.
+  Bilisan mo.
+  Dahan-dahan lang.
+  Mag-ingat ka.
+
+BRAILCE AT BRAILLE
+  Ito ay Brailce.
+  Gumagamit ako ng Brailce.
+  Ang Braille ay para sa mga bulag.
+  Ang Braille ay sistema ng pagbasa gamit ang daliri.
+  Anim na tuldok ang isang Braille cell.
+  Si Louis Braille ang gumawa ng Braille.
+  Binabasa ko ang Braille gamit ang aking daliri.
+  Natututo akong magbasa ng Braille.
+  Mahal ko ang Braille.

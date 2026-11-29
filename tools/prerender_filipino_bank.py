@@ -11,6 +11,7 @@ such as "Kaya ang sagot ay 8.".
 
 What is rendered (Filipino only):
 - every spoken Filipino UI string without placeholders (brailce/i18n/strings.py);
+- everyday Grade 1 sentences for Free Input / AI (tools/filipino_common_sentences.txt);
 - battery level and charging 0-100 %, volume 0-100 %;
 - Math: every addition with a sum up to 100, every subtraction of numbers
   0-100 (every explanation sentence), multiplication 0-10 x 0-10,
@@ -62,6 +63,20 @@ def ui_texts() -> List[str]:
         if not t or "{" in t or "|" in t or "->" in t or t.startswith("["):
             continue
         out.append(t)
+    return out
+
+
+COMMON_SENTENCES = os.path.join(ROOT, "tools", "filipino_common_sentences.txt")
+
+
+def common_texts() -> List[str]:
+    """Everyday Grade 1 sentences typed in Free Input / AI (one per line)."""
+    out = []
+    with open(COMMON_SENTENCES, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                out.append(line)
     return out
 
 
@@ -132,7 +147,8 @@ def main() -> int:
     args = ap.parse_args()
     logging.disable(logging.CRITICAL)
 
-    groups = {"UI": ui_texts(), "battery/volume": battery_texts(), "math": math_texts()}
+    groups = {"UI": ui_texts(), "common sentences": common_texts(),
+              "battery/volume": battery_texts(), "math": math_texts()}
     all_sent: Dict[str, str] = {}
     for name, texts in groups.items():
         s = bank_sentences(texts)
