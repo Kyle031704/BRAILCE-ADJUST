@@ -12,8 +12,9 @@ such as "Kaya ang sagot ay 8.".
 What is rendered (Filipino only):
 - every spoken Filipino UI string without placeholders (brailce/i18n/strings.py);
 - battery level and charging 0-100 %, volume 0-100 %;
-- Math: addition and subtraction 0-20 (every explanation sentence),
-  multiplication 0-10 x 0-10, division of every 10x10 table product,
+- Math: every addition with a sum up to 100, every subtraction of numbers
+  0-100 (every explanation sentence), multiplication 0-10 x 0-10,
+  division of every 10x10 table product,
   and "Kaya ang sagot ay N." for N = 0..1000.
 
 Needs internet + edge-tts + miniaudio (run on the PC). Existing files are skipped.
@@ -48,6 +49,7 @@ from brailce.speech.filipino_engine import (  # noqa: E402
 
 BANK_DIR = os.path.join(ROOT, "brailce", "audio", "filipino", SENTENCE_BANK_SUBDIR)
 ADD_SUB_MAX = 20
+ANSWER_UP_TO_100 = 100
 TABLE_MAX = 10
 ANSWER_MAX = 1000
 
@@ -77,6 +79,12 @@ def math_texts() -> List[str]:
     r = range(0, ADD_SUB_MAX + 1)
     exprs += [f"{a}+{b}" for a in r for b in r]
     exprs += [f"{a}-{b}" for a in r for b in r]
+    # Answers up to 100 (owner: the highest Math answer is 100, like 10 x 10):
+    # every sum <= 100 and every subtraction of numbers 0-100 (also "5 - 8",
+    # which explains why it cannot be done in Grade 1).
+    h = range(0, ANSWER_UP_TO_100 + 1)
+    exprs += [f"{a}+{b}" for a in h for b in h if a + b <= ANSWER_UP_TO_100]
+    exprs += [f"{a}-{b}" for a in h for b in h]
     t = range(0, TABLE_MAX + 1)
     exprs += [f"{a}*{b}" for a in t for b in t]
     exprs += [f"{b * q}/{b}" for b in range(1, TABLE_MAX + 1) for q in t]

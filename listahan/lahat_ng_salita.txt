@@ -10,8 +10,9 @@ Paalala:
 - FILIPINO: offline lang ang device. Ang salitang wala sa listahan ay
   binabasa ng offline MMS voice (mas malalim, hindi kasing linaw).
 - FILIPINO NA PANGUNGUSAP: may buong recording (natural ang tono) ang
-  battery at volume 0-100, mga mensahe ng device, at Math (dagdag/bawas
-  0-20, ulit/hatiin hanggang 10x10, 'Kaya ang sagot ay N' hanggang 1000).
+  battery at volume 0-100, mga mensahe ng device, at Math (dagdag na ang
+  sagot ay hanggang 100, bawas 0-100, ulit/hatiin hanggang 10x10,
+  'Kaya ang sagot ay N' hanggang 1000).
   Ang ibang pangungusap ay binubuo mula sa mga salita sa listahan.
 - Lahat ng titik (A-Z, N-tilde) at numero (0-9) ay may sariling recording.
 
