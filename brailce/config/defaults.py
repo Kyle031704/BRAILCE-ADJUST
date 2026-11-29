@@ -91,6 +91,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "filipino_letter_style": "english_names",
         # Filipino voice architecture: "friendly_prerendered_plus_offline" (default) or "offline_only"
         "filipino_voice": "friendly_prerendered_plus_offline",
+        "filipino_offline_only": True,
         # Filipino speech rate multiplier
         "filipino_speed": 1.0,
         # Filipino synthesis rate setting for edge-tts build

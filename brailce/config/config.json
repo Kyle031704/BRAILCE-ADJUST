@@ -38,6 +38,7 @@
         "speak_words": true,
         "speak_control_events": false,
         "filipino_voice": "sherpa_mms_tgl",
+        "filipino_offline_only": true,
         "filipino_bank_voice": "fil-PH-BlessicaNeural",
         "filipino_keystroke_voice": "en-PH-RosaNeural",
         "filipino_rate": "-8%",

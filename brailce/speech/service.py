@@ -672,6 +672,12 @@ class SpeechService(SpeechEngine):
         except Exception as e:
             logger.debug("Loudness mastering setup failed: %s", e)
 
+        # The device is used offline: never synthesize Filipino sentences online (Edge),
+        # even when a network happens to be up (e.g. during a git pull). The online voice
+        # rushed short words ("nga ba" -> "niya ba") and cached that for good.
+        from brailce.speech.filipino_engine import FilipinoEngine
+        FilipinoEngine.offline_only = bool(speech_cfg.get("filipino_offline_only", True))
+
         return cls(
             character_engine=main_engine,
             text_engine=main_engine,

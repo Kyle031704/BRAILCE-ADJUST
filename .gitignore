@@ -109,3 +109,6 @@ speaker_amp_proof_*.txt
 pi_camera_report_*.txt
 pi_camera_report_frame.jpg
 camera_check.jpg
+
+# Device-only settings (merged over config.json, never committed)
+brailce/config/config.local.json

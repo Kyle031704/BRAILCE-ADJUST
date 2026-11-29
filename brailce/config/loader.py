@@ -81,6 +81,18 @@ class ConfigLoader:
                     "Config file not found: %s — using defaults.", path
                 )
 
+            # Device-only settings (e.g. {"power": {"shutdown_gpio": 17}}) live in
+            # config.local.json next to config.json. It is git-ignored, so git pull
+            # never conflicts with them and updates never erase them.
+            local = path.with_name("config.local.json")
+            if local.exists():
+                try:
+                    with open(local, "r", encoding="utf-8") as f:
+                        cls._deep_merge(merged, json.load(f))
+                    logger.info("Local configuration loaded from %s", local)
+                except (json.JSONDecodeError, OSError) as exc:
+                    logger.warning("Ignoring unreadable %s: %s", local, exc)
+
         return cls(merged)
 
     @classmethod
