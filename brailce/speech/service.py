@@ -75,7 +75,7 @@ class SpeechService(SpeechEngine):
         filipino_letter_voice: str = "filipino",
         filipino_letter_style: str = "english_names",
         filipino_voice: str = "friendly_prerendered_plus_offline",
-        filipino_pitch_semitones: float = 3.5,
+        filipino_pitch_semitones: float = 0.0,
         filipino_word_gap_ms: int = 30,
         filipino_comma_pause_ms: int = 220,
         filipino_sentence_pause_ms: int = 380,
@@ -136,12 +136,14 @@ class SpeechService(SpeechEngine):
             from brailce.speech.filipino_engine import FilipinoEngine
             self._filipino_engine = FilipinoEngine(
                 fallback_speech=self,
-                pitch_semitones=getattr(self, "_filipino_pitch_semitones", 3.5),
+                pitch_semitones=getattr(self, "_filipino_pitch_semitones", 0.0),
                 word_gap_ms=getattr(self, "_filipino_word_gap_ms", 30),
                 comma_pause_ms=getattr(self, "_filipino_comma_pause_ms", 220),
                 sentence_pause_ms=getattr(self, "_filipino_sentence_pause_ms", 380),
                 char_gap_ms=getattr(self, "_filipino_char_gap_ms", 200),
             )
+            # Offline voice for words missing from the bank: load it now, in the background.
+            self._filipino_engine.preload_offline_voice()
         return self._filipino_engine
 
     @property
@@ -631,7 +633,7 @@ class SpeechService(SpeechEngine):
         max_queue = int(speech_cfg.get("max_queue_size", 50))
         fil_letter_voice = str(speech_cfg.get("filipino_letter_voice", "filipino")).lower()
         fil_voice = str(speech_cfg.get("filipino_voice", "sherpa_mms_tgl")).lower()
-        fil_pitch = float(speech_cfg.get("filipino_pitch_semitones", 3.5))
+        fil_pitch = float(speech_cfg.get("filipino_pitch_semitones", 0.0))
         fil_word_gap = int(speech_cfg.get("filipino_word_gap_ms", 30))
         fil_comma_pause = int(speech_cfg.get("filipino_comma_pause_ms", 220))
         fil_sentence_pause = int(speech_cfg.get("filipino_sentence_pause_ms", 380))

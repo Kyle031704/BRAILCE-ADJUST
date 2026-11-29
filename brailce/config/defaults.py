@@ -80,7 +80,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "loudness_boost_db": 0.0,
         "loudness_ceiling": 28000,
         "loudness_highpass_hz": 180,
-        "filipino_pitch_semitones": 3.5,
+        "filipino_pitch_semitones": 0.0,
         "word_gap_ms": 5,
         "speak_each_character": True,
         "speak_words": True,

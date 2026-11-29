@@ -78,15 +78,15 @@ class TestSafeArithmeticFilipino:
         sol = SafeArithmetic.solve("2 + 3", language="fil")
         assert sol.is_valid
         assert sol.result_str == "5"
-        assert sol.explanation == "Ang 2 dagdag 3 ay 5. Magsimula sa 2, magbilang ng 3 pa: 3, 4, 5. Ang sagot ay 5."
+        assert sol.explanation == "Ang 2 dagdagan ng 3 ay 5. Magsimula tayo sa 2, at magbilang pa ng 3: 3, 4, 5. Kaya ang sagot ay 5."
 
     def test_filipino_counting_back_subtraction(self) -> None:
         sol = SafeArithmetic.solve("9 - 4", language="fil")
         assert sol.is_valid
         assert sol.result_str == "5"
-        assert "Ang 9 bawas 4 ay 5." in sol.explanation
-        assert "Magsimula sa 9, magbilang pabalik ng 4: 8, 7, 6, 5." in sol.explanation
-        assert "Ang sagot ay 5." in sol.explanation
+        assert "Ang 9 bawasan ng 4 ay 5." in sol.explanation
+        assert "Magsimula tayo sa 9, at magbilang pabalik ng 4: 8, 7, 6, 5." in sol.explanation
+        assert "Kaya ang sagot ay 5." in sol.explanation
 
     def test_filipino_negative_subtraction_refusal(self) -> None:
         sol = SafeArithmetic.solve("3 - 5", language="fil")
@@ -97,7 +97,7 @@ class TestSafeArithmeticFilipino:
         sol = SafeArithmetic.solve("3 * 2", language="fil")
         assert sol.is_valid
         assert sol.result_str == "6"
-        assert "Ang 3 beses 2 ay 6." in sol.explanation
+        assert "Ang 3 ulit ng 2 ay 6." in sol.explanation
         assert "3 pangkat ng 2" in sol.explanation
 
     def test_filipino_division_exact_and_remainder_and_zero(self) -> None:
@@ -105,12 +105,12 @@ class TestSafeArithmeticFilipino:
         assert sol_exact.is_valid
         assert sol_exact.result_str == "4"
         assert "Ang 8 hatiin sa 2 ay 4." in sol_exact.explanation
-        assert "pantay na pangkat" in sol_exact.explanation
+        assert "nang pantay ang 8 sa 2 pangkat" in sol_exact.explanation
 
         sol_rem = SafeArithmetic.solve("7 / 2", language="fil")
         assert sol_rem.is_valid
         assert sol_rem.result_str == "3 R1"
-        assert "natitirang 1" in sol_rem.explanation
+        assert "natirang 1" in sol_rem.explanation
 
         sol_zero = SafeArithmetic.solve("8 / 0", language="fil")
         assert not sol_zero.is_valid
@@ -120,7 +120,7 @@ class TestSafeArithmeticFilipino:
         sol_chain = SafeArithmetic.solve("2 + 3 + 4", language="fil")
         assert sol_chain.is_valid
         assert sol_chain.result_str == "9"
-        assert "Ang 2 + 3 + 4 ay 9." in sol_chain.explanation
+        assert "Ang 2 dagdagan ng 3 dagdagan ng 4 ay 9." in sol_chain.explanation
 
         sol_inc = SafeArithmetic.solve("5 +", language="fil")
         assert not sol_inc.is_valid
@@ -149,7 +149,7 @@ class TestFilipinoMathLCDAndSpeechParity:
         app.display.show_math_result.assert_called_once()
         kwargs = app.display.show_math_result.call_args.kwargs
         assert kwargs["language"] == "fil"
-        expected_exp = "Ang 2 dagdag 3 ay 5. Magsimula sa 2, magbilang ng 3 pa: 3, 4, 5. Ang sagot ay 5."
+        expected_exp = "Ang 2 dagdagan ng 3 ay 5. Magsimula tayo sa 2, at magbilang pa ng 3: 3, 4, 5. Kaya ang sagot ay 5."
         assert kwargs["explanation"] == expected_exp
 
         # Check SpeechService spoken text is identical to LCD explanation

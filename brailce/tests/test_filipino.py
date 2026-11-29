@@ -130,3 +130,26 @@ def test_normalize_for_sherpa_filipino():
     # Uppercase and punctuation stripping
     res_punct = normalize_for_sherpa_filipino("MAGANDANG UMAGA!")
     assert res_punct == "magandang umaga"
+
+
+def test_filipino_numbers_use_linker_before_counted_noun():
+    from brailce.speech.filipino_engine import filipino_numbers_to_words, filipino_speech_text
+
+    assert filipino_numbers_to_words("May 3 pangkat ng 4.") == "May tatlong pangkat ng apat."
+    assert filipino_numbers_to_words("sa 4 pangkat") == "sa apat na pangkat"
+    assert filipino_numbers_to_words("May 7 araw") == "May pitong araw"
+    assert filipino_numbers_to_words("May 10 daliri") == "May sampung daliri"
+    assert filipino_numbers_to_words("Ang 25 na bata") == "Ang dalawampu't limang bata"
+    assert filipino_numbers_to_words("may 1 na natira") == "may isang natira"
+    # No linker before grammar words, operators or the end of a clause
+    assert filipino_numbers_to_words("Ang 5 dagdagan ng 3 ay 8.") == "Ang lima dagdagan ng tatlo ay walo."
+    assert filipino_numbers_to_words("6, 7, 8.") == "anim, pito, walo."
+    assert filipino_numbers_to_words("2.5") == "dalawa punto lima"
+    # Whole-sentence text keeps punctuation for natural phrasing
+    assert filipino_speech_text("5 + 3 = 8.") == "lima dagdagan ng tatlo ay walo."
+
+
+def test_normalize_for_sherpa_filipino_linker():
+    from brailce.speech.filipino_engine import normalize_for_sherpa_filipino
+
+    assert normalize_for_sherpa_filipino("May 3 pangkat ng 4.") == "may tatlong pangkat ng apat"

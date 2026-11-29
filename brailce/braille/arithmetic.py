@@ -27,6 +27,13 @@ from brailce.i18n.strings import get_string
 
 logger = logging.getLogger(__name__)
 
+_FIL_OPERATOR_WORDS = {"+": "dagdagan ng", "-": "bawasan ng", "*": "ulit ng", "/": "hatiin sa"}
+
+
+def _fil_expression(tokens: List[str]) -> str:
+    """Read a token list as a Filipino phrase: ['2','+','3'] -> '2 dagdagan ng 3'."""
+    return " ".join(_FIL_OPERATOR_WORDS.get(t, t) for t in tokens)
+
 
 @dataclass(frozen=True)
 class MathSolution:
@@ -276,9 +283,9 @@ class SafeArithmetic:
                 if lang == "fil":
                     explanation = (
                         f"Ang {a} hatiin sa {b} ay {ans_str}. "
-                        f"Ibahagi ang {a} sa {b} pantay na pangkat. "
-                        f"Bawat pangkat ay may {ans_str}. "
-                        f"Ang sagot ay {ans_str}."
+                        f"Kung hahatiin natin nang pantay ang {a} sa {b} pangkat, "
+                        f"may {ans_str} sa bawat pangkat. "
+                        f"Kaya ang sagot ay {ans_str}."
                     )
                     short_step = f"Ibahagi {a} sa {b} pangkat = {ans_str}"
                 else:
@@ -302,9 +309,10 @@ class SafeArithmetic:
                 ans_str = f"{quot} R{rem}"
                 if lang == "fil":
                     explanation = (
-                        f"Ang {a} hatiin sa {b} ay {quot} na may natitirang {rem}. "
-                        f"Bawat pangkat ay may {quot}. "
-                        f"May natitirang {rem}."
+                        f"Ang {a} hatiin sa {b} ay {quot}, at may natirang {rem}. "
+                        f"Kung hahatiin natin nang pantay ang {a} sa {b} pangkat, "
+                        f"may {quot} sa bawat pangkat, at may {rem} na natira. "
+                        f"Kaya ang sagot ay {quot}, at may natirang {rem}."
                     )
                     short_step = f"{quot} R{rem}"
                 else:
@@ -324,7 +332,7 @@ class SafeArithmetic:
             else:
                 ans = round(a / b, 2)
                 ans_str = str(ans)
-                explanation = f"Ang {a} hatiin sa {b} ay {ans_str}. Ang sagot ay {ans_str}." if lang == "fil" else f"{a} divided by {b} equals {ans_str}."
+                explanation = f"Ang {a} hatiin sa {b} ay {ans_str}. Kaya ang sagot ay {ans_str}." if lang == "fil" else f"{a} divided by {b} equals {ans_str}."
                 short_step = f"= {ans_str}"
                 return MathSolution(
                     expression=canonical_expr,
@@ -355,27 +363,27 @@ class SafeArithmetic:
         lang = language.lower() if language else "en"
         if not (isinstance(a, int) and isinstance(b, int) and isinstance(ans, int)):
             if lang == "fil":
-                return (f"Ang {a} dagdag {b} ay {ans}. Ang sagot ay {ans}.", f"= {ans}")
+                return (f"Ang {a} dagdagan ng {b} ay {ans}. Kaya ang sagot ay {ans}.", f"= {ans}")
             return (f"{a} plus {b} equals {ans}.", f"= {ans}")
 
         # Zero property
         if a == 0 and b == 0:
             if lang == "fil":
-                return ("Ang 0 dagdag 0 ay 0. Ang sagot ay 0.", "= 0")
+                return ("Ang 0 dagdagan ng 0 ay 0. Kaya ang sagot ay 0.", "= 0")
             return ("0 plus 0 equals 0. Zero plus zero is still zero!", "= 0")
         if b == 0:
             if lang == "fil":
-                return (f"Ang {a} dagdag 0 ay {ans}. Ang pagdagdag ng sero ay hindi nagbabago sa {a}. Ang sagot ay {ans}.", f"{a} + 0 = {ans}")
+                return (f"Ang {a} dagdagan ng 0 ay {ans}. Kapag nagdagdag tayo ng sero, hindi nagbabago ang {a}. Kaya ang sagot ay {ans}.", f"{a} + 0 = {ans}")
             return (f"{a} plus 0 equals {ans}. Adding zero leaves {a} unchanged! The answer is {ans}.", f"{a} + 0 = {ans}")
         if a == 0:
             if lang == "fil":
-                return (f"Ang 0 dagdag {b} ay {ans}. Magsimula sa sero at magdagdag ng {b}: {ans}. Ang sagot ay {ans}.", f"0 + {b} = {ans}")
+                return (f"Ang 0 dagdagan ng {b} ay {ans}. Magsimula tayo sa sero, at magdagdag ng {b}. Kaya ang sagot ay {ans}.", f"0 + {b} = {ans}")
             return (f"0 plus {b} equals {ans}. Starting at zero and adding {b} gives {ans}.", f"0 + {b} = {ans}")
 
         # Adding 1
         if b == 1:
             if lang == "fil":
-                return (f"Ang {a} dagdag 1 ay {ans}. Magsimula sa {a}, magbilang ng 1 pa: {ans}. Ang sagot ay {ans}.", f"{a} -> {ans}")
+                return (f"Ang {a} dagdagan ng 1 ay {ans}. Magsimula tayo sa {a}, at magbilang pa ng 1: {ans}. Kaya ang sagot ay {ans}.", f"{a} -> {ans}")
             return (f"{a} plus 1 equals {ans}. Count up 1 more from {a}: {ans}. The answer is {ans}.", f"{a} -> {ans}")
 
         # Adding small quantities (1 to 10) -> Pure Counting On
@@ -384,8 +392,8 @@ class SafeArithmetic:
             steps_str = ", ".join(str(s) for s in steps)
             if lang == "fil":
                 return (
-                    f"Ang {a} dagdag {b} ay {ans}. "
-                    f"Magsimula sa {a}, magbilang ng {b} pa: {steps_str}. Ang sagot ay {ans}.",
+                    f"Ang {a} dagdagan ng {b} ay {ans}. "
+                    f"Magsimula tayo sa {a}, at magbilang pa ng {b}: {steps_str}. Kaya ang sagot ay {ans}.",
                     f"Simula {a} -> {steps_str}"
                 )
             return (
@@ -405,8 +413,10 @@ class SafeArithmetic:
                 tens_val = tens_sum * 10
                 if lang == "fil":
                     return (
-                        f"Ang {a} dagdag {b} ay {ans}. Magsimula sa {a}. "
-                        f"Idagdag ang {b}. Ang sagot ay {ans}.",
+                        f"Ang {a} dagdagan ng {b} ay {ans}. "
+                        f"Pagsamahin muna natin ang mga isahan: ang {a_ones} at {b_ones} ay {ones_sum}. "
+                        f"Pagkatapos, ang mga sampuan: ang {a_tens} sampuan at {b_tens} sampuan ay {tens_sum} sampuan, o {tens_val}. "
+                        f"Ang {tens_val} at {ones_sum} ay {ans}. Kaya ang sagot ay {ans}.",
                         f"{a} + {b} = {ans}"
                     )
                 return (
@@ -420,8 +430,9 @@ class SafeArithmetic:
                 intermediate = a + (b_tens * 10)
                 if lang == "fil":
                     return (
-                        f"Ang {a} dagdag {b} ay {ans}. Magsimula sa {a}, idagdag ang {b_tens * 10} upang makuha ang {intermediate}, "
-                        f"pagkatapos dagdagan ng {b_ones}. Ang sagot ay {ans}.",
+                        f"Ang {a} dagdagan ng {b} ay {ans}. Magsimula tayo sa {a}. "
+                        f"Idagdag muna natin ang {b_tens * 10}, kaya magiging {intermediate}. "
+                        f"Pagkatapos, idagdag ang {b_ones}, kaya magiging {ans}. Kaya ang sagot ay {ans}.",
                         f"{a} + {b_tens*10} = {intermediate} -> {ans}"
                     )
                 return (
@@ -432,7 +443,7 @@ class SafeArithmetic:
 
         if lang == "fil":
             return (
-                f"Ang {a} dagdag {b} ay {ans}. Magsimula sa {a} at magdagdag ng {b}. Ang sagot ay {ans}.",
+                f"Ang {a} dagdagan ng {b} ay {ans}. Magsimula tayo sa {a}, at idagdag ang {b}. Kaya ang sagot ay {ans}.",
                 f"{a} + {b} = {ans}"
             )
         return (
@@ -448,25 +459,25 @@ class SafeArithmetic:
         lang = language.lower() if language else "en"
         if not (isinstance(a, int) and isinstance(b, int) and isinstance(ans, int)):
             if lang == "fil":
-                return (f"Ang {a} bawas {b} ay {ans}. Ang sagot ay {ans}.", f"= {ans}")
+                return (f"Ang {a} bawasan ng {b} ay {ans}. Kaya ang sagot ay {ans}.", f"= {ans}")
             return (f"{a} minus {b} equals {ans}.", f"= {ans}")
 
         # Subtracting 0
         if b == 0:
             if lang == "fil":
-                return (f"Ang {a} bawas 0 ay {ans}. Ang pagbawas ng sero ay hindi nagbabago sa {a}. Ang sagot ay {ans}.", f"{a} - 0 = {ans}")
+                return (f"Ang {a} bawasan ng 0 ay {ans}. Kapag nagbawas tayo ng sero, hindi nagbabago ang {a}. Kaya ang sagot ay {ans}.", f"{a} - 0 = {ans}")
             return (f"{a} minus 0 equals {ans}. Taking away zero leaves {a} unchanged! The answer is {ans}.", f"{a} - 0 = {ans}")
 
         # Subtracting same number
         if a == b:
             if lang == "fil":
-                return (f"Ang {a} bawas {b} ay 0. Kapag binawas lahat ng {b}, sero ang natitira. Ang sagot ay 0.", f"{a} - {b} = 0")
+                return (f"Ang {a} bawasan ng {b} ay 0. Kapag binawas natin ang lahat, wala nang natira. Kaya ang sagot ay 0.", f"{a} - {b} = 0")
             return (f"{a} minus {b} equals 0. Taking away all {b} leaves zero! The answer is 0.", f"{a} - {b} = 0")
 
         # Subtracting 1
         if b == 1:
             if lang == "fil":
-                return (f"Ang {a} bawas 1 ay {ans}. Magsimula sa {a}, magbilang pabalik ng 1: {ans}. Ang sagot ay {ans}.", f"{a} -> {ans}")
+                return (f"Ang {a} bawasan ng 1 ay {ans}. Magsimula tayo sa {a}, at magbilang pabalik ng 1: {ans}. Kaya ang sagot ay {ans}.", f"{a} -> {ans}")
             return (f"{a} minus 1 equals {ans}. Count back 1 from {a}: {ans}. The answer is {ans}.", f"{a} -> {ans}")
 
         # Subtracting small quantities (1 to 10) -> Pure Counting Back
@@ -475,8 +486,8 @@ class SafeArithmetic:
             steps_str = ", ".join(str(s) for s in steps)
             if lang == "fil":
                 return (
-                    f"Ang {a} bawas {b} ay {ans}. "
-                    f"Magsimula sa {a}, magbilang pabalik ng {b}: {steps_str}. Ang sagot ay {ans}.",
+                    f"Ang {a} bawasan ng {b} ay {ans}. "
+                    f"Magsimula tayo sa {a}, at magbilang pabalik ng {b}: {steps_str}. Kaya ang sagot ay {ans}.",
                     f"Simula {a} -> {steps_str}"
                 )
             return (
@@ -496,8 +507,10 @@ class SafeArithmetic:
                 tens_word = "ten" if tens_diff == 1 else "tens"
                 if lang == "fil":
                     return (
-                        f"Ang {a} bawas {b} ay {ans}. Magsimula sa {a}. "
-                        f"Bawasan ng {b}. Ang sagot ay {ans}.",
+                        f"Ang {a} bawasan ng {b} ay {ans}. "
+                        f"Ibawas muna natin ang mga isahan: ang {a_ones} bawasan ng {b_ones} ay {ones_diff}. "
+                        f"Pagkatapos, ang mga sampuan: ang {a_tens} sampuan bawasan ng {b_tens} sampuan ay {tens_diff} sampuan. "
+                        f"Kaya ang sagot ay {ans}.",
                         f"{a} - {b} = {ans}"
                     )
                 return (
@@ -511,8 +524,9 @@ class SafeArithmetic:
                 intermediate = a - (b_tens * 10)
                 if lang == "fil":
                     return (
-                        f"Ang {a} bawas {b} ay {ans}. Magsimula sa {a}, bawasan ng {b_tens * 10} upang makuha ang {intermediate}, "
-                        f"pagkatapos bawasan ng {b_ones}. Ang sagot ay {ans}.",
+                        f"Ang {a} bawasan ng {b} ay {ans}. Magsimula tayo sa {a}. "
+                        f"Ibawas muna natin ang {b_tens * 10}, kaya magiging {intermediate}. "
+                        f"Pagkatapos, ibawas ang {b_ones}, kaya magiging {ans}. Kaya ang sagot ay {ans}.",
                         f"{a} - {b_tens*10} = {intermediate} -> {ans}"
                     )
                 return (
@@ -523,7 +537,7 @@ class SafeArithmetic:
 
         if lang == "fil":
             return (
-                f"Ang {a} bawas {b} ay {ans}. Ang sagot ay {ans}.",
+                f"Ang {a} bawasan ng {b} ay {ans}. Kaya ang sagot ay {ans}.",
                 f"{a} - {b} = {ans}"
             )
         return (
@@ -536,21 +550,22 @@ class SafeArithmetic:
         lang = language.lower() if language else "en"
         if not (isinstance(a, int) and isinstance(b, int) and isinstance(ans, int)):
             if lang == "fil":
-                return (f"Ang {a} beses {b} ay {ans}. Ang sagot ay {ans}.", f"= {ans}")
+                return (f"Ang {a} ulit ng {b} ay {ans}. Kaya ang sagot ay {ans}.", f"= {ans}")
             return (f"{a} times {b} equals {ans}.", f"= {ans}")
 
         if lang == "fil":
             if a == 0 or b == 0:
-                return (f"Ang {a} beses {b} ay 0. Ang anumang bilang na paramihin sa sero ay laging sero.", f"{a} * {b} = 0")
+                return (f"Ang {a} ulit ng {b} ay 0. Kapag pinarami sa sero ang kahit anong bilang, sero ang sagot. Kaya ang sagot ay 0.", f"{a} * {b} = 0")
             if a == 1:
-                return (f"Ang 1 beses {b} ay {ans}. Isang pangkat ng {b} ay {ans}. Ang sagot ay {ans}.", f"1 * {b} = {ans}")
+                return (f"Ang 1 ulit ng {b} ay {ans}. Ang isang pangkat ng {b} ay {ans} pa rin. Kaya ang sagot ay {ans}.", f"1 * {b} = {ans}")
             if a <= 5:
-                groups_str = " dagdag ".join([str(b)] * a)
+                groups_str = ", ".join([str(b)] * (a - 1)) + f", at {b}"
                 return (
-                    f"Ang {a} beses {b} ay {ans}. Iyan ay {a} pangkat ng {b}: {groups_str} ay {ans}. Ang sagot ay {ans}.",
+                    f"Ang {a} ulit ng {b} ay {ans}. Ibig sabihin, may {a} pangkat ng {b}. "
+                    f"Kapag pinagsama natin ang {groups_str}, magiging {ans}. Kaya ang sagot ay {ans}.",
                     f"{a} pangkat ng {b} = {ans}"
                 )
-            return (f"Ang {a} beses {b} ay {ans}. Iyan ay {a} pangkat ng {b}. Ang sagot ay {ans}.", f"{a} pangkat ng {b} = {ans}")
+            return (f"Ang {a} ulit ng {b} ay {ans}. Ibig sabihin, may {a} pangkat ng {b}. Kaya ang sagot ay {ans}.", f"{a} pangkat ng {b} = {ans}")
 
         # Zero property
         if a == 0 or b == 0:
@@ -627,7 +642,7 @@ class SafeArithmetic:
                         if op == "*":
                             res = a_val * b_val
                             r_str = str(int(res) if res.is_integer() else round(res, 2))
-                            steps_desc.append(f"ang {a_str} beses {b_str} ay {r_str}" if lang == "fil" else f"multiply {a_str} and {b_str} to get {r_str}")
+                            steps_desc.append(f"ang {a_str} ulit ng {b_str} ay {r_str}" if lang == "fil" else f"multiply {a_str} and {b_str} to get {r_str}")
                         else:
                             res = a_val / b_val
                             r_str = str(int(res) if res.is_integer() else round(res, 2))
@@ -659,11 +674,11 @@ class SafeArithmetic:
                             )
                         res = a_val - b_val
                         r_str = str(int(res) if res.is_integer() else round(res, 2))
-                        steps_desc.append(f"ang {a_str} bawas {b_str} ay {r_str}" if lang == "fil" else f"subtract {b_str} from {a_str} to get {r_str}")
+                        steps_desc.append(f"ang {a_str} bawasan ng {b_str} ay {r_str}" if lang == "fil" else f"subtract {b_str} from {a_str} to get {r_str}")
                     else:
                         res = a_val + b_val
                         r_str = str(int(res) if res.is_integer() else round(res, 2))
-                        steps_desc.append(f"ang {a_str} dagdag {b_str} ay {r_str}" if lang == "fil" else f"add {a_str} and {b_str} to get {r_str}")
+                        steps_desc.append(f"ang {a_str} dagdagan ng {b_str} ay {r_str}" if lang == "fil" else f"add {a_str} and {b_str} to get {r_str}")
 
                     cur_tokens[idx - 1:idx + 2] = [r_str]
 
@@ -672,8 +687,12 @@ class SafeArithmetic:
                 ans_str = str(ans)
 
                 if lang == "fil":
-                    joined_steps = ", pagkatapos ".join(steps_desc)
-                    explanation = f"Ang {' '.join(tokens)} ay {ans_str}. Una, {joined_steps}. Ang sagot ay {ans_str}."
+                    joined_steps = ". Pagkatapos, ".join(steps_desc)
+                    explanation = (
+                        f"Ang {_fil_expression(tokens)} ay {ans_str}. "
+                        f"Unahin natin ang pagpaparami at paghahati. Una, {joined_steps}. "
+                        f"Kaya ang sagot ay {ans_str}."
+                    )
                 else:
                     if len(steps_desc) == 1:
                         explanation = f"{' '.join(tokens)} equals {ans_str}. {steps_desc[0].capitalize()}. The answer is {ans_str}."
@@ -703,7 +722,7 @@ class SafeArithmetic:
                     prev_val = current_val
 
                     if lang == "fil":
-                        op_word = {"+": "dagdag", "-": "bawas", "*": "beses", "/": "hatiin sa"}.get(op, op)
+                        op_word = {"+": "dagdagan ng", "-": "bawasan ng", "*": "ulit ng", "/": "hatiin sa"}.get(op, op)
                     else:
                         op_word = {"+": "plus", "-": "minus", "*": "times", "/": "divided by"}.get(op, op)
 
@@ -747,7 +766,11 @@ class SafeArithmetic:
                 ans = int(current_val) if current_val.is_integer() else round(current_val, 2)
                 ans_str = str(ans)
                 if lang == "fil":
-                    explanation = f"Ang {' '.join(tokens)} ay {ans_str}. " + ". ".join(steps_desc) + f". Ang sagot ay {ans_str}."
+                    explanation = (
+                        f"Ang {_fil_expression(tokens)} ay {ans_str}. "
+                        + ". Pagkatapos, ".join(s[0].lower() + s[1:] if i else s for i, s in enumerate(steps_desc))
+                        + f". Kaya ang sagot ay {ans_str}."
+                    )
                 else:
                     explanation = (
                         f"{' '.join(tokens)} equals {ans_str}. "

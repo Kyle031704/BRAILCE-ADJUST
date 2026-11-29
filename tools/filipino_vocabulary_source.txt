@@ -570,3 +570,27 @@ urano
 
 # --- Mga mensahe ng device / device prompts ---
 patayin
+
+# --- Math paliwanag at mga numerong may pang-angkop (tatlong, sampung...) ---
+anong
+hahatiin
+ibawas
+kahit
+magiging
+nagbawas
+nagdagdag
+serong
+sampung
+labing-isang
+labintatlong
+labinlimang
+labimpitong
+labing-walong
+dalawampung
+tatlumpung
+apatnapung
+limampung
+pitumpung
+walumpung
+siyamnapung
+daang

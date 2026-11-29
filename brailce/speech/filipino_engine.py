@@ -212,6 +212,42 @@ def _find_filipino_sherpa_model_dir() -> Optional[str]:
     return None
 
 
+def _load_sherpa_tts():
+    """
+    Load the offline Filipino MMS-TTS tgl VITS model, or None when it is missing.
+    noise_scale 0.667 / noise_scale_w 0.8 / length_scale 1.05: natural rhythm and
+    intonation. The old 0.01/0.01 made a flat, robotic voice; ASR checks on sample
+    sentences were also clearer with these values.
+    """
+    model_dir = _find_filipino_sherpa_model_dir()
+    if not model_dir:
+        return None
+    model_path = os.path.join(model_dir, "model.onnx")
+    tokens_path = os.path.join(model_dir, "tokens.txt")
+    try:
+        import sherpa_onnx
+        vits_config = sherpa_onnx.OfflineTtsVitsModelConfig(
+            model=model_path,
+            tokens=tokens_path,
+            data_dir="",
+            noise_scale=0.667,
+            noise_scale_w=0.8,
+            length_scale=1.05,
+        )
+        model_config = sherpa_onnx.OfflineTtsModelConfig(
+            vits=vits_config,
+            num_threads=4,
+            debug=False,
+            provider="cpu",
+        )
+        tts = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=model_config))
+        logger.info("Initialized sherpa_onnx.OfflineTts (num_threads=4) with model: %s", model_path)
+        return tts
+    except Exception as exc:
+        logger.warning("Failed to initialize sherpa_onnx.OfflineTts: %s", exc)
+        return None
+
+
 FILIPINO_CHAR_FILENAMES = {
     # Letters A-Z
     **{chr(c): f"char_{chr(c)}.wav" for c in range(ord("A"), ord("Z") + 1)},
@@ -348,6 +384,22 @@ def get_filipino_word_path(word: str) -> Optional[str]:
         wav_path = os.path.join(cache_dir, fname)
         if os.path.isfile(wav_path) and os.path.getsize(wav_path) > 44:
             return wav_path
+    return None
+
+
+def get_filipino_mid_word_path(word: str) -> Optional[str]:
+    """
+    Mid-sentence recording of a word (audio/filipino/mid/<slug>.wav, built by
+    tools/build_filipino_mid_words.py): same voice, continuing tone, used for every
+    word of an offline sentence except the last. Same slug as word_<slug>.wav.
+    """
+    bank = get_filipino_word_path(word)
+    if not bank:
+        return None
+    slug = os.path.basename(bank)[len("word_"):-len(".wav")]
+    path = os.path.join(os.path.dirname(bank), "mid", f"{slug}.wav")
+    if os.path.isfile(path) and os.path.getsize(path) > 44:
+        return path
     return None
 
 
@@ -544,6 +596,89 @@ def tagalog_number(n: int) -> str:
     return str(n)
 
 
+# Words that do NOT take a linker (-ng / na) when they follow a number: grammar
+# words, pronouns, math operator words. Any other word after a number is treated
+# as the thing being counted, so "3 pangkat" is spoken "tatlong pangkat" and
+# "4 pangkat" is spoken "apat na pangkat" (Filipino pang-angkop).
+_NO_LINKER_AFTER_NUMBER = frozenset({
+    "ay", "at", "ang", "ng", "nang", "sa", "pa", "ni", "kay", "mula", "kaya", "o",
+    "upang", "para", "lang", "lamang", "din", "rin", "ba", "po", "ho", "naman",
+    "nga", "kapag", "kung", "ito", "iyan", "iyon", "dito", "diyan", "doon",
+    "hanggang", "ngunit", "pero", "tapos", "pagkatapos", "lahat", "muna", "na",
+    "mo", "ko", "ka", "ako", "ikaw", "siya", "kami", "tayo", "kayo", "sila",
+    "natin", "namin", "ninyo", "nila", "niya", "pala", "kasi", "dahil",
+    "dagdag", "dagdagan", "bawas", "bawasan", "hatiin", "hinati", "beses",
+    "pinarami", "paramihin", "katumbas", "punto", "plus", "minus", "times",
+    "divided", "equals", "and", "or", "is",
+})
+
+_DIGIT_WORDS = {str(d): TAGALOG_ONES[d] for d in range(10)}
+
+
+def _with_linker(number_words: str) -> str:
+    """Attach the Filipino linker: vowel -> +ng, final n -> +g, else ' na'."""
+    if number_words[-1:] in ("a", "e", "i", "o", "u"):
+        return number_words + "ng"
+    if number_words.endswith("n"):
+        return number_words + "g"
+    return number_words + " na"
+
+
+_NUMBER_IN_TEXT = re.compile(
+    r"(?<![\w.])(\d{1,6})(?:\.(\d{1,4}))?(?!\w)(?!\.\d)(?:(\s+na)(?=\s+[^\W\d_]))?"
+    r"(?=(?:\s+([^\W\d_][\w'’-]*))?)",
+    re.UNICODE,
+)
+
+
+def filipino_numbers_to_words(text: str) -> str:
+    """
+    Spell the digits in Filipino text as Tagalog words, with the correct linker
+    before a counted noun. Keeps punctuation and casing of everything else, so it
+    is safe for whole-sentence TTS (Edge Blessica) as well as the offline paths.
+
+        "May 3 pangkat ng 4."   -> "May tatlong pangkat ng apat."
+        "May 4 na pangkat."     -> "May apat na pangkat."
+        "Ang 5 dagdagan ng 3"   -> "Ang lima dagdagan ng tatlo"
+        "2.5"                   -> "dalawa punto lima"
+    """
+    if not text:
+        return ""
+
+    def _repl(m: re.Match) -> str:
+        whole, frac, explicit_na, next_word = m.group(1), m.group(2), m.group(3), m.group(4)
+        words = tagalog_number(int(whole))
+        if frac:
+            words = f"{words} punto {' '.join(_DIGIT_WORDS[d] for d in frac)}"
+            return words + (explicit_na or "")
+        if explicit_na:
+            # Written "5 na pangkat": use the linker form ("limang pangkat").
+            return _with_linker(words)
+        if next_word and len(next_word) > 1 and next_word.lower() not in _NO_LINKER_AFTER_NUMBER:
+            return _with_linker(words)
+        return words
+
+    return _NUMBER_IN_TEXT.sub(_repl, text)
+
+
+def filipino_speech_text(text: str) -> str:
+    """
+    Prepare written Filipino text for whole-sentence synthesis: math symbols
+    between numbers become Filipino words and digits become Tagalog number words
+    with linkers. Punctuation is kept so the voice still phrases the sentence.
+    """
+    if not text:
+        return ""
+    s = text
+    s = re.sub(r"(?<=\d)\s*\+\s*(?=\d)", " dagdagan ng ", s)
+    s = re.sub(r"(?<=\d)\s*[-–]\s*(?=\d)", " bawasan ng ", s)
+    s = re.sub(r"(?<=\d)\s*[*×]\s*(?=\d)", " ulit ng ", s)
+    s = re.sub(r"(?<=\d)\s*[/÷]\s*(?=\d)", " hatiin sa ", s)
+    s = re.sub(r"(?<=\d)\s*=\s*(?=\d)", " ay ", s)
+    s = filipino_numbers_to_words(s)
+    return re.sub(r"[ \t]+", " ", s).strip()
+
+
 def normalize_for_sherpa_filipino(text: str) -> str:
     """
     Normalize text for sherpa-onnx Filipino VITS TTS:
@@ -570,14 +705,8 @@ def normalize_for_sherpa_filipino(text: str) -> str:
     # 2. Respell 'mga' -> 'manga'
     s = re.sub(r"\bmga\b", "manga", s, flags=re.IGNORECASE)
 
-    # 3. Convert digits 0-999,999 into Tagalog words
-    def _replace_num(match: re.Match) -> str:
-        val = int(match.group(0))
-        if 0 <= val <= 999999:
-            return f" {tagalog_number(val)} "
-        return match.group(0)
-
-    s = re.sub(r"\b\d{1,6}\b", _replace_num, s)
+    # 3. Convert digits 0-999,999 into Tagalog words (with linker before a counted noun)
+    s = filipino_numbers_to_words(s)
 
     # 4. Lowercase
     s = s.lower()
@@ -780,10 +909,12 @@ class FilipinoEngine:
                     logger.info("FilipinoEngine: Playing hash-cached sentence (%s)", cached_sentence)
                     return cached_sentence
 
-        # 5. Whole-phrase/sentence synthesis: Edge-TTS fil-PH-BlessicaNeural (rate='-5%') saved to sentence_<sha1>.wav
+        # 5. Whole-phrase/sentence synthesis: Edge-TTS fil-PH-BlessicaNeural (rate='-5%') saved to sentence_<sha1>.wav.
+        # Online only: an offline (MMS) rendering must not be cached, or it would be
+        # replayed forever after the natural voice is reachable again.
         h_main = hashlib.sha1(trimmed.encode("utf-8")).hexdigest()
         target_wav = os.path.join(cache_dir, f"sentence_{h_main}.wav")
-        if synthesize and self.synthesize_to_wav(trimmed, target_wav):
+        if synthesize and self.synthesize_to_wav(trimmed, target_wav, allow_offline=False):
             if os.path.isfile(target_wav) and os.path.getsize(target_wav) > 1000:
                 return target_wav
         return None
@@ -834,15 +965,21 @@ class FilipinoEngine:
             return AudioDeviceCoordinator.play_wav_file(path, owner="filipino", timeout=45.0)
         trimmed = key
 
-        # 6. Fallback (offline / synthesis failed): concatenated word WAVs. Written to a
-        # temp file, NOT to the sentence cache: a cached word-by-word version would be
-        # replayed forever even after natural synthesis works again.
+        # 6. Offline: the sentence stitched from the Blessica word bank (mid-sentence word
+        # forms + final-tone last word; words missing from the bank come from the offline
+        # MMS voice). Clearer than MMS for whole sentences, same voice as single words.
+        # Then the offline MMS voice for the whole sentence. Both are written to a temp
+        # file, NOT to the sentence cache (see step 5).
         fd, concat_wav = tempfile.mkstemp(prefix="brailce_concat_", suffix=".wav")
         os.close(fd)
         try:
             if self._play_offline_concatenated_sentence(trimmed, concat_wav):
                 if os.path.isfile(concat_wav) and os.path.getsize(concat_wav) > 1000:
-                    logger.info("FilipinoEngine: word-by-word fallback for %r (no natural synthesis)", trimmed)
+                    logger.info("FilipinoEngine: offline stitched sentence for %r", trimmed)
+                    return AudioDeviceCoordinator.play_wav_file(concat_wav, owner="filipino", timeout=45.0)
+            if self._synthesize_sherpa_filipino(trimmed, concat_wav):
+                if os.path.isfile(concat_wav) and os.path.getsize(concat_wav) > 1000:
+                    logger.info("FilipinoEngine: offline MMS voice for %r", trimmed)
                     return AudioDeviceCoordinator.play_wav_file(concat_wav, owner="filipino", timeout=45.0)
         finally:
             try:
@@ -867,45 +1004,29 @@ class FilipinoEngine:
         logger.warning("FilipinoEngine: Unable to synthesize offline Filipino speech for %r", trimmed)
         return False
 
+    # One MMS model (~114 MB) shared by every FilipinoEngine (Math, Free Input and the
+    # speech service each make their own engine).
+    _shared_sherpa_tts = None
+    _shared_sherpa_loaded = False
+    _shared_sherpa_lock = threading.Lock()
+
     def _get_sherpa_tts(self):
-        """Lazy loader for sherpa_onnx.OfflineTts using local Filipino MMS-TTS tgl VITS model."""
-        if self._sherpa_initialized:
+        """Lazy, shared loader for the offline Filipino MMS-TTS tgl VITS model."""
+        if self._sherpa_initialized:          # set directly by tests/tools
             return self._sherpa_tts
+        cls = FilipinoEngine
+        with cls._shared_sherpa_lock:
+            if not cls._shared_sherpa_loaded:
+                cls._shared_sherpa_tts = _load_sherpa_tts()
+                cls._shared_sherpa_loaded = True
+        return cls._shared_sherpa_tts
 
-        self._sherpa_initialized = True
-        model_dir = _find_filipino_sherpa_model_dir()
-        if not model_dir:
-            return None
-
-        model_path = os.path.join(model_dir, "model.onnx")
-        tokens_path = os.path.join(model_dir, "tokens.txt")
-        if not os.path.isfile(model_path) or not os.path.isfile(tokens_path):
-            return None
-
-        try:
-            import sherpa_onnx
-            vits_config = sherpa_onnx.OfflineTtsVitsModelConfig(
-                model=model_path,
-                tokens=tokens_path,
-                data_dir="",
-                noise_scale=0.01,
-                noise_scale_w=0.01,
-                length_scale=1.00,
-            )
-            model_config = sherpa_onnx.OfflineTtsModelConfig(
-                vits=vits_config,
-                num_threads=4,
-                debug=False,
-                provider="cpu",
-            )
-            tts_config = sherpa_onnx.OfflineTtsConfig(model=model_config)
-            self._sherpa_tts = sherpa_onnx.OfflineTts(tts_config)
-            logger.info("Initialized sherpa_onnx.OfflineTts (num_threads=4) with model: %s", model_path)
-            return self._sherpa_tts
-        except Exception as exc:
-            logger.warning("Failed to initialize sherpa_onnx.OfflineTts: %s", exc)
-            self._sherpa_tts = None
-            return None
+    def preload_offline_voice(self) -> None:
+        """Load the offline model in the background so the first offline sentence
+        with an unknown word does not wait several seconds for it."""
+        if FilipinoEngine._shared_sherpa_loaded or not _find_filipino_sherpa_model_dir():
+            return
+        threading.Thread(target=self._get_sherpa_tts, name="filipino-mms-preload", daemon=True).start()
 
     def _synthesize_edge_blessica(self, text: str, out_wav_path: str) -> bool:
         """
@@ -914,7 +1035,9 @@ class FilipinoEngine:
         """
         if not text:
             return False
-        clean = text.strip()
+        # Digits -> Filipino number words with linkers, so the voice says
+        # "tatlong pangkat" instead of reading "3" in English or without the linker.
+        clean = filipino_speech_text(text.strip())
         if not clean:
             return False
         try:
@@ -981,16 +1104,16 @@ class FilipinoEngine:
             return False
         return False
 
-    def synthesize_to_wav(self, text: str, out_wav_path: str) -> bool:
+    def synthesize_to_wav(self, text: str, out_wav_path: str, allow_offline: bool = True) -> bool:
         """
         Synthesize full Filipino sentence with natural prosody.
         1. Primary: Edge-TTS fil-PH-BlessicaNeural if internet is reachable.
-        2. Secondary offline fallback: sherpa-onnx MMS-TTS tgl VITS if installed.
+        2. Secondary offline fallback (allow_offline): sherpa-onnx MMS-TTS tgl VITS if installed.
         """
         if is_internet_available():
             if self._synthesize_edge_blessica(text, out_wav_path):
                 return True
-        if self._synthesize_sherpa_filipino(text, out_wav_path):
+        if allow_offline and self._synthesize_sherpa_filipino(text, out_wav_path):
             return True
         return False
 
@@ -1004,8 +1127,9 @@ class FilipinoEngine:
         if not tts:
             return False
 
-        # Tokenize text into clauses and trailing punctuation delimiters
-        tokens = re.split(r"([.!?;:\n,]+)", text)
+        # Split on sentence ends only. Splitting on every comma made the model add a
+        # vowel to short clause-final words ("apat," -> "apata"), heard by ASR checks.
+        tokens = re.split(r"([.!?\n]+)", text)
         clauses_with_delims: List[Tuple[str, str]] = []
         i = 0
         while i < len(tokens):
@@ -1074,135 +1198,155 @@ class FilipinoEngine:
             logger.warning("sherpa_onnx generation error for text %r: %s", text, exc)
             return False
 
+    # Gap between stitched words. Real speech has short gaps between words; 0 ms made
+    # words blur together, the old per-word "sentences" made a list of separate words.
+    STITCH_WORD_GAP_MS = 35
+    STITCH_TARGET_RMS = 4200.0
+
+    @staticmethod
+    def _read_clip(path: str) -> Optional[np.ndarray]:
+        """Load a mono 16-bit WAV as float64 at TARGET_SAMPLE_RATE."""
+        try:
+            with wave.open(path, "rb") as wf:
+                sr = wf.getframerate()
+                channels = wf.getnchannels()
+                x = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float64)
+            if channels == 2:
+                x = x.reshape(-1, 2).mean(axis=1)
+        except Exception:
+            return None
+        if x.size and sr != TARGET_SAMPLE_RATE:
+            x = _fft_resample(x, int(round(len(x) * TARGET_SAMPLE_RATE / sr)))
+        return x if x.size else None
+
+    @staticmethod
+    def _trim_clip(x: np.ndarray) -> np.ndarray:
+        """Drop the lead/tail silence of a word-bank clip (keeps 5/10 ms margins)."""
+        peak = float(np.max(np.abs(x))) if x.size else 0.0
+        nz = np.where(np.abs(x) > max(180.0, peak * 0.035))[0]
+        if nz.size == 0:
+            return x
+        sr = TARGET_SAMPLE_RATE
+        return x[max(0, nz[0] - int(sr * 0.005)): min(len(x), nz[-1] + 1 + int(sr * 0.010))].copy()
+
+    def _level_clip(self, x: np.ndarray) -> np.ndarray:
+        """Same loudness for every stitched word, with 4 ms edge fades (no clicks)."""
+        x = np.array(x, dtype=np.float64)
+        active = np.abs(x) > 200
+        cur = float(np.sqrt(np.mean(x[active] ** 2))) if np.any(active) else 0.0
+        if cur > 10.0:
+            gain = self.STITCH_TARGET_RMS / cur
+            peak = float(np.max(np.abs(x)))
+            if peak * gain > 28000:
+                gain = 28000 / peak
+            x = x * gain
+        f = min(int(TARGET_SAMPLE_RATE * 0.004), len(x) // 4)
+        if f > 1:
+            x[:f] *= 0.5 * (1.0 - np.cos(np.linspace(0, np.pi, f)))
+            x[-f:] *= 0.5 * (1.0 + np.cos(np.linspace(0, np.pi, f)))
+        return x
+
+    def _sherpa_word_clip(self, word: str) -> Optional[np.ndarray]:
+        """A word missing from the bank, spoken by the offline MMS voice (no pitch shift)."""
+        tts = self._get_sherpa_tts()
+        if not tts:
+            return None
+        try:
+            audio = tts.generate(word, sid=0, speed=1.0)
+            if audio is None or len(audio.samples) == 0:
+                return None
+            x = np.asarray(audio.samples, dtype=np.float64) * 32767.0
+            if audio.sample_rate != TARGET_SAMPLE_RATE:
+                x = _fft_resample(x, int(round(len(x) * TARGET_SAMPLE_RATE / audio.sample_rate)))
+            return self._trim_clip(x)
+        except Exception as exc:
+            logger.debug("sherpa word synthesis failed for %r: %s", word, exc)
+            return None
+
+    def _word_clip(self, word: str, sentence_final: bool) -> Optional[np.ndarray]:
+        """
+        Audio for one word inside an offline sentence:
+        - not the last word: the mid-sentence recording (audio/filipino/mid/), which has a
+          continuing tone, so consecutive words flow like one sentence;
+        - the last word, or no mid form: the normal word recording (falling, final tone);
+        - not in the bank at all: the offline MMS voice, so no word is silently dropped.
+        """
+        if not sentence_final:
+            mid = get_filipino_mid_word_path(word)
+            if mid:
+                clip = self._read_clip(mid)
+                if clip is not None:
+                    return self._level_clip(clip)
+        bank = get_filipino_word_path(word)
+        if not bank and len(word) == 1:
+            bank = get_filipino_character_path(word)
+        if bank and os.path.isfile(bank):
+            clip = self._read_clip(bank)
+            if clip is not None:
+                return self._level_clip(self._trim_clip(clip))
+        clip = self._sherpa_word_clip(word)
+        if clip is not None:
+            logger.info("FilipinoEngine: '%s' not in word bank, used offline voice", word)
+            return self._level_clip(clip)
+        logger.warning("FilipinoEngine: no offline audio for word '%s'", word)
+        return None
+
+    def bank_covers(self, text: str) -> bool:
+        """True when every word of text has a word-bank recording (stitching sounds right)."""
+        words = normalize_for_sherpa_filipino(text).split()
+        return bool(words) and all(
+            get_filipino_word_path(w) or (len(w) == 1 and get_filipino_character_path(w))
+            for w in words
+        )
+
     def _play_offline_concatenated_sentence(self, text: str, out_wav_path: str) -> bool:
         """
-        Concatenate cached Filipino word WAVs into a single phrase with prosodic phrasing:
-        - Exactly 10ms gap between consecutive words (int(framerate * 0.010)).
-        - Clean dynamic trimming of leading and trailing silence with 3-5ms micro-fade.
-        - 150ms prosody pause at comma, semicolon, or colon.
-        - 300ms prosody pause at terminal punctuation (. ! ? \n).
+        Build an offline Filipino sentence from the Blessica word bank, written to
+        out_wav_path (the caller plays it):
+        - mid-sentence word forms joined with a short natural gap (STITCH_WORD_GAP_MS);
+        - the last word of each sentence uses the normal (final-tone) recording;
+        - comma/colon/semicolon -> comma pause, . ! ? or newline -> sentence pause.
         """
-        if not text:
+        if not text or not text.strip():
             return False
+        sr = TARGET_SAMPLE_RATE
+        gap_word = np.zeros(int(sr * self.STITCH_WORD_GAP_MS / 1000.0))
+        gap_comma = np.zeros(int(sr * max(120, getattr(self, "comma_pause_ms", 140)) / 1000.0))
+        gap_period = np.zeros(int(sr * max(220, getattr(self, "sentence_pause_ms", 260)) / 1000.0))
 
-        tokens = re.split(r"([.!?;:\n,]+)", text)
-        clauses: List[Tuple[str, str]] = []
-        i = 0
-        while i < len(tokens):
-            c = tokens[i].strip()
-            d = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if c:
-                clauses.append((c, d))
-            i += 2
+        pieces: List[np.ndarray] = []
+        sentences = [x for x in re.split(r"[.!?\n]+", text) if x.strip()]
+        for si, sentence in enumerate(sentences):
+            clauses = [c for c in re.split(r"[,;:]+", sentence) if c.strip()]
+            for ci, clause in enumerate(clauses):
+                words = normalize_for_sherpa_filipino(clause).split()
+                spoken = 0
+                for wi, w in enumerate(words):
+                    final = ci == len(clauses) - 1 and wi == len(words) - 1
+                    clip = self._word_clip(w, sentence_final=final)
+                    if clip is None or clip.size == 0:
+                        continue
+                    if spoken:
+                        pieces.append(gap_word)
+                    pieces.append(clip)
+                    spoken += 1
+                if spoken:
+                    last_clause = ci == len(clauses) - 1
+                    if not (last_clause and si == len(sentences) - 1):
+                        pieces.append(gap_period if last_clause else gap_comma)
 
-        if not clauses:
+        if not any(p.size and np.any(p) for p in pieces):
             return False
-
-        framerate = TARGET_SAMPLE_RATE
-        # Seamless concatenative fallback: 0ms gap + 10ms crossfade between consecutive words
-        crossfade_samples = int(framerate * 0.010)
-        gap_comma = np.zeros(int(framerate * (getattr(self, "comma_pause_ms", 140) / 1000.0)), dtype=np.int16)
-        gap_period = np.zeros(int(framerate * (getattr(self, "sentence_pause_ms", 240) / 1000.0)), dtype=np.int16)
-        gap_semicolon = gap_comma
-
-        all_samples = np.array([], dtype=np.int16)
-
-        for clause, delim in clauses:
-            norm_clause = normalize_for_sherpa_filipino(clause)
-            words = norm_clause.split()
-            clause_samples = np.array([], dtype=np.int16)
-            for j, w in enumerate(words):
-                cached_wav = get_filipino_word_path(w)
-                word_arr = None
-                if not cached_wav or not os.path.isfile(cached_wav):
-                    # Check single letter or digit in bank
-                    cached_wav = get_filipino_character_path(w)
-
-                if cached_wav and os.path.isfile(cached_wav):
-                    try:
-                        with wave.open(cached_wav, "rb") as wf:
-                            raw_frames = wf.readframes(wf.getnframes())
-                        arr = np.frombuffer(raw_frames, dtype=np.int16).copy()
-                        peak_val = np.max(np.abs(arr)) if arr.size > 0 else 0
-                        sil_thresh = max(180, int(peak_val * 0.035))
-                        nz = np.where(np.abs(arr) > sil_thresh)[0]
-                        if nz.size > 0:
-                            lead_pad = int(framerate * 0.005)
-                            tail_pad = int(framerate * 0.010)
-                            start_idx = max(0, nz[0] - lead_pad)
-                            end_idx = min(len(arr), nz[-1] + 1 + tail_pad)
-                            trimmed = arr[start_idx:end_idx].copy().astype(np.float64)
-
-                            # Normalize RMS loudness across concatenated word clips
-                            active_mask = np.abs(trimmed) > 200
-                            cur_rms = np.sqrt(np.mean(trimmed[active_mask] ** 2)) if np.any(active_mask) else 0.0
-                            if cur_rms > 10.0:
-                                target_rms = 4200.0
-                                gain = target_rms / cur_rms
-                                peak_pre = np.max(np.abs(trimmed))
-                                if peak_pre * gain > 28000:
-                                    gain = 28000 / peak_pre
-                                trimmed *= gain
-
-                            # 4ms micro-fade at edges
-                            mf_len = min(int(framerate * 0.004), len(trimmed) // 4)
-                            if mf_len > 1:
-                                mf_in = 0.5 * (1.0 - np.cos(np.linspace(0, np.pi, mf_len)))
-                                mf_out = 0.5 * (1.0 + np.cos(np.linspace(0, np.pi, mf_len)))
-                                trimmed[:mf_len] *= mf_in
-                                trimmed[-mf_len:] *= mf_out
-
-                            word_arr = np.clip(np.round(trimmed), -32767, 32767).astype(np.int16)
-                        else:
-                            word_arr = arr
-                    except Exception:
-                        word_arr = None
-
-                if word_arr is not None and len(word_arr) > 0:
-                    if len(clause_samples) == 0:
-                        clause_samples = word_arr.copy()
-                    else:
-                        # 0ms silence gap + 10ms crossfade to eliminate choppy word-by-word pause
-                        cf_len = min(crossfade_samples, len(clause_samples), len(word_arr))
-                        if cf_len > 1:
-                            fade_out = np.linspace(1.0, 0.0, cf_len)
-                            fade_in = np.linspace(0.0, 1.0, cf_len)
-                            blended = (
-                                clause_samples[-cf_len:].astype(np.float64) * fade_out
-                                + word_arr[:cf_len].astype(np.float64) * fade_in
-                            ).astype(np.int16)
-                            clause_samples = np.concatenate([clause_samples[:-cf_len], blended, word_arr[cf_len:]])
-                        else:
-                            clause_samples = np.concatenate([clause_samples, word_arr])
-
-            if len(clause_samples) > 0:
-                if len(all_samples) == 0:
-                    all_samples = clause_samples
-                else:
-                    all_samples = np.concatenate([all_samples, clause_samples])
-
-            if any(c in delim for c in ".?!\n"):
-                all_samples = np.concatenate([all_samples, gap_period])
-            elif any(c in delim for c in ","):
-                all_samples = np.concatenate([all_samples, gap_comma])
-            elif any(c in delim for c in ";:"):
-                all_samples = np.concatenate([all_samples, gap_semicolon])
-            elif any(c in delim for c in ",;:"):
-                all_samples = np.concatenate([all_samples, gap_comma])
-
-        if len(all_samples) == 0:
-            return False
-
+        pcm = np.clip(np.round(np.concatenate(pieces)), -32767, 32767).astype(np.int16)
         try:
             with wave.open(out_wav_path, "wb") as wf_out:
                 wf_out.setnchannels(1)
                 wf_out.setsampwidth(2)
-                wf_out.setframerate(framerate)
-                wf_out.writeframes(all_samples.tobytes())
-
+                wf_out.setframerate(sr)
+                wf_out.writeframes(pcm.tobytes())
             return standardize_wav_file(
                 out_wav_path,
-                target_sr=framerate,
+                target_sr=sr,
                 pre_ms=DEFAULT_PRE_SILENCE_MS,
                 post_ms=DEFAULT_POST_SILENCE_MS,
             )

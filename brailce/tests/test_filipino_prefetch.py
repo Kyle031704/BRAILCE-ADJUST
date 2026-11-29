@@ -16,7 +16,7 @@ def test_prefetch_then_speak_synthesizes_once(tmp_path):
     calls = []
     started = threading.Event()
 
-    def fake_synth(text, out):
+    def fake_synth(text, out, **kw):
         calls.append(text)
         started.set()
         time.sleep(0.3)               # slow online synthesis
@@ -57,7 +57,7 @@ def test_slow_prefetch_falls_back_instead_of_silence(tmp_path):
     release = threading.Event()
     calls = []
 
-    def slow_synth(text, out):
+    def slow_synth(text, out, **kw):
         calls.append(text)
         release.wait(5)            # internet slower than the scanner's budget
         return False
@@ -65,7 +65,8 @@ def test_slow_prefetch_falls_back_instead_of_silence(tmp_path):
     with patch("brailce.speech.filipino_engine._find_filipino_audio_dir", return_value=str(tmp_path)), \
          patch("brailce.speech.filipino_engine.get_filipino_word_path", return_value=None), \
          patch.object(eng, "synthesize_to_wav", side_effect=slow_synth), \
-         patch.object(eng, "_play_offline_concatenated_sentence", return_value=False):
+         patch.object(eng, "_play_offline_concatenated_sentence", return_value=False), \
+         patch.object(eng, "_synthesize_sherpa_filipino", return_value=False):
         fallback = MagicMock()
         eng.fallback_speech = fallback
         fallback._text_engine = fallback
