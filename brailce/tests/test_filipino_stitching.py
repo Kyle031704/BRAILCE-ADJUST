@@ -117,3 +117,40 @@ def test_offline_sentence_is_not_cached(tmp_path):
     play.assert_called_once()
     mms.assert_not_called()                         # stitched Blessica came first
     assert not [f for f in os.listdir(str(tmp_path)) if f.startswith("sentence_")]
+
+
+def test_last_word_uses_sentence_final_form_when_present(tmp_path):
+    d = str(tmp_path)
+    _bank(d, ["ang", "sagot", "pito"], ["ang", "sagot", "pito"])
+    _tone(os.path.join(d, "end", "pito.wav"), 3000)
+    eng = FilipinoEngine()
+    out = os.path.join(d, "s.wav")
+    with patch("brailce.speech.filipino_engine._find_filipino_audio_dir", return_value=d):
+        assert eng._play_offline_concatenated_sentence("ang sagot pito.", out)
+    freqs = _dominant_freqs(out)
+    assert len(freqs) == 3
+    assert abs(freqs[2] - 3000) < 50                 # end/pito.wav, not word_pito.wav
+
+
+def test_pauses_are_even_although_clips_have_different_edge_silence(tmp_path):
+    eng = FilipinoEngine()
+    sr = SR
+    t = np.arange(int(sr * 0.2)) / sr
+    tone = 8000 * np.sin(2 * np.pi * 500 * t)
+    pad = lambda ms: np.zeros(int(sr * ms / 1000))
+    clips = {
+        "isa": np.concatenate([pad(2), tone, pad(25)]),
+        "dalawa": np.concatenate([pad(20), tone, pad(3)]),
+        "tatlo": np.concatenate([pad(5), tone, pad(5)]),
+    }
+    out = os.path.join(str(tmp_path), "s.wav")
+    with patch.object(eng, "_word_clip", side_effect=lambda w, sentence_final: eng._level_clip(clips[w].copy())):
+        assert eng._play_offline_concatenated_sentence("isa dalawa tatlo", out)
+    with wave.open(out) as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(float)
+    k = int(sr * 0.005)
+    loud = np.convolve(np.abs(x), np.ones(k) / k, mode="same") > 8000 * 0.06 * 0.5
+    edges = np.flatnonzero(np.diff(loud.astype(int)))
+    gaps = [(edges[i + 1] - edges[i]) / sr for i in range(1, len(edges) - 1, 2)]
+    assert len(gaps) == 2
+    assert abs(gaps[0] - gaps[1]) < 0.006            # same pause between every two words

@@ -403,6 +403,22 @@ def get_filipino_mid_word_path(word: str) -> Optional[str]:
     return None
 
 
+def get_filipino_end_word_path(word: str) -> Optional[str]:
+    """
+    Sentence-final recording of a word (audio/filipino/end/<slug>.wav), recorded at the
+    end of "Ito ay para sa iyo, <word>." so it falls naturally in the same register as
+    the mid forms. The isolated word_<slug>.wav sits ~6 semitones higher.
+    """
+    bank = get_filipino_word_path(word)
+    if not bank:
+        return None
+    slug = os.path.basename(bank)[len("word_"):-len(".wav")]
+    path = os.path.join(os.path.dirname(bank), "end", f"{slug}.wav")
+    if os.path.isfile(path) and os.path.getsize(path) > 44:
+        return path
+    return None
+
+
 def get_language_announcement_path(lang: str) -> Optional[str]:
     """Return path to language switch announcement WAV."""
     cache_dir = _find_filipino_audio_dir()
@@ -1198,9 +1214,12 @@ class FilipinoEngine:
             logger.warning("sherpa_onnx generation error for text %r: %s", text, exc)
             return False
 
-    # Gap between stitched words. Real speech has short gaps between words; 0 ms made
-    # words blur together, the old per-word "sentences" made a list of separate words.
-    STITCH_WORD_GAP_MS = 35
+    # Silence between the voiced parts of two stitched words. Each recording has its own
+    # lead/tail silence (2-25 ms), so a fixed inserted gap made the pauses uneven; the
+    # inserted gap is now reduced by the silence already at the clip edges, so every
+    # word-to-word pause is the same. Comma and sentence pauses are measured the same way.
+    STITCH_WORD_GAP_MS = 50
+    STITCH_MIN_GAP_MS = 8
     STITCH_TARGET_RMS = 4200.0
 
     @staticmethod
@@ -1246,6 +1265,18 @@ class FilipinoEngine:
             x[-f:] *= 0.5 * (1.0 + np.cos(np.linspace(0, np.pi, f)))
         return x
 
+    @staticmethod
+    def _quiet_edges(x: np.ndarray) -> Tuple[int, int]:
+        """Samples of near-silence at the start and end of a clip (5 ms envelope, 6 % of peak)."""
+        if x.size == 0:
+            return 0, 0
+        k = max(1, int(TARGET_SAMPLE_RATE * 0.005))
+        env = np.convolve(np.abs(x), np.ones(k) / k, mode="same")
+        nz = np.where(env > float(env.max()) * 0.06)[0]
+        if nz.size == 0:
+            return 0, 0
+        return int(nz[0]), int(len(x) - 1 - nz[-1])
+
     def _sherpa_word_clip(self, word: str) -> Optional[np.ndarray]:
         """A word missing from the bank, spoken by the offline MMS voice (no pitch shift)."""
         tts = self._get_sherpa_tts()
@@ -1268,15 +1299,16 @@ class FilipinoEngine:
         Audio for one word inside an offline sentence:
         - not the last word: the mid-sentence recording (audio/filipino/mid/), which has a
           continuing tone, so consecutive words flow like one sentence;
-        - the last word, or no mid form: the normal word recording (falling, final tone);
+        - the last word: the sentence-final recording (audio/filipino/end/), same voice
+          register falling naturally (the isolated word recording is ~6 semitones higher);
+        - no in-sentence form: the normal word recording;
         - not in the bank at all: the offline MMS voice, so no word is silently dropped.
         """
-        if not sentence_final:
-            mid = get_filipino_mid_word_path(word)
-            if mid:
-                clip = self._read_clip(mid)
-                if clip is not None:
-                    return self._level_clip(clip)
+        form_path = get_filipino_end_word_path(word) if sentence_final else get_filipino_mid_word_path(word)
+        if form_path:
+            clip = self._read_clip(form_path)
+            if clip is not None:
+                return self._level_clip(clip)
         bank = get_filipino_word_path(word)
         if not bank and len(word) == 1:
             bank = get_filipino_character_path(word)
@@ -1303,38 +1335,44 @@ class FilipinoEngine:
         """
         Build an offline Filipino sentence from the Blessica word bank, written to
         out_wav_path (the caller plays it):
-        - mid-sentence word forms joined with a short natural gap (STITCH_WORD_GAP_MS);
-        - the last word of each sentence uses the normal (final-tone) recording;
-        - comma/colon/semicolon -> comma pause, . ! ? or newline -> sentence pause.
+        - mid-sentence word forms, the sentence-final form for the last word;
+        - the SAME silence between the voiced parts of every two words (STITCH_WORD_GAP_MS),
+          one comma pause at , ; :  and one sentence pause at . ! ? or newline.
         """
         if not text or not text.strip():
             return False
         sr = TARGET_SAMPLE_RATE
-        gap_word = np.zeros(int(sr * self.STITCH_WORD_GAP_MS / 1000.0))
-        gap_comma = np.zeros(int(sr * max(120, getattr(self, "comma_pause_ms", 140)) / 1000.0))
-        gap_period = np.zeros(int(sr * max(220, getattr(self, "sentence_pause_ms", 260)) / 1000.0))
+        word_ms = float(self.STITCH_WORD_GAP_MS)
+        comma_ms = float(max(120, getattr(self, "comma_pause_ms", 140)))
+        period_ms = float(max(220, getattr(self, "sentence_pause_ms", 260)))
 
-        pieces: List[np.ndarray] = []
+        # (clip, pause wanted after it in ms, measured voiced-to-voiced)
+        items: List[Tuple[np.ndarray, float]] = []
         sentences = [x for x in re.split(r"[.!?\n]+", text) if x.strip()]
-        for si, sentence in enumerate(sentences):
+        for sentence in sentences:
             clauses = [c for c in re.split(r"[,;:]+", sentence) if c.strip()]
             for ci, clause in enumerate(clauses):
                 words = normalize_for_sherpa_filipino(clause).split()
-                spoken = 0
                 for wi, w in enumerate(words):
                     final = ci == len(clauses) - 1 and wi == len(words) - 1
                     clip = self._word_clip(w, sentence_final=final)
                     if clip is None or clip.size == 0:
                         continue
-                    if spoken:
-                        pieces.append(gap_word)
-                    pieces.append(clip)
-                    spoken += 1
-                if spoken:
-                    last_clause = ci == len(clauses) - 1
-                    if not (last_clause and si == len(sentences) - 1):
-                        pieces.append(gap_period if last_clause else gap_comma)
+                    items.append((clip, word_ms))
+                if items:
+                    items[-1] = (items[-1][0], period_ms if ci == len(clauses) - 1 else comma_ms)
 
+        if not items:
+            return False
+        pieces: List[np.ndarray] = []
+        min_gap = int(sr * self.STITCH_MIN_GAP_MS / 1000.0)
+        for i, (clip, pause_ms) in enumerate(items):
+            pieces.append(clip)
+            if i == len(items) - 1:
+                break
+            tail = self._quiet_edges(clip)[1]
+            lead = self._quiet_edges(items[i + 1][0])[0]
+            pieces.append(np.zeros(max(min_gap, int(sr * pause_ms / 1000.0) - tail - lead)))
         if not any(p.size and np.any(p) for p in pieces):
             return False
         pcm = np.clip(np.round(np.concatenate(pieces)), -32767, 32767).astype(np.int16)

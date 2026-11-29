@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Build the mid-sentence Filipino word bank: brailce/audio/filipino/mid/<slug>.wav.
+Build the in-sentence Filipino word banks used for offline sentences:
+brailce/audio/filipino/mid/<slug>.wav (--form mid) and end/<slug>.wav (--form end).
 
 Why: the word bank (word_<slug>.wav) records every word as its own sentence ("aso."),
 so each clip ends with a falling, sentence-final tone. Stitching those together for an
@@ -12,16 +13,20 @@ INSIDE a sentence, with the same Blessica voice:
 and cut out using Edge-TTS word-boundary timing (cut at the quietest point just
 outside the word). The comma gives clean silence on both sides and a continuing
 (non-final) intonation, which is how a word sounds in the middle of a sentence.
-FilipinoEngine stitches these mid forms and uses the normal word_<slug>.wav only for
-the last word of a sentence, so offline sentences flow and still end naturally.
+The end form is the word at the end of a sentence, "Ito ay para sa iyo, <word>.":
+same speaking register as the mid form (~180 Hz falling to ~140 Hz), while the
+isolated word_<slug>.wav recordings sit ~6 semitones higher (~240 Hz) and made the
+last word of every offline sentence jump up ("Kaya ang sagot ay PITO").
+FilipinoEngine stitches mid forms and the end form for the last word of a sentence.
 
 Loudness: active RMS matched to the word bank median, peak <= 30000, no padding
 (the engine adds the gaps). Words that already have a mid form are skipped.
 Needs internet (run on the PC), then commit the files and pull on the Pi.
 
-    python tools/build_filipino_mid_words.py            # all bank words missing a mid form
-    python tools/build_filipino_mid_words.py aso bahay  # only these words
-    python tools/build_filipino_mid_words.py --force    # rebuild all
+    python tools/build_filipino_mid_words.py                # all bank words missing a mid form
+    python tools/build_filipino_mid_words.py --form end     # all bank words missing an end form
+    python tools/build_filipino_mid_words.py aso bahay      # only these words
+    python tools/build_filipino_mid_words.py --force        # rebuild all
 """
 
 from __future__ import annotations
@@ -40,9 +45,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 FIL_DIR = os.path.join(ROOT, "brailce", "audio", "filipino")
 MID_DIR = os.path.join(FIL_DIR, "mid")
+FORM_DIRS = {"mid": MID_DIR, "end": os.path.join(FIL_DIR, "end")}
 VOICE = "fil-PH-BlessicaNeural"
 SR = 22050
 CARRIER = "Sabihin mo ito, {word}, para sa iyo."
+CARRIERS = {"mid": CARRIER, "end": "Ito ay para sa iyo, {word}."}
 
 
 def spoken_forms() -> Dict[str, str]:
@@ -119,11 +126,11 @@ def finish(seg: np.ndarray, target_rms: float) -> np.ndarray:
     return np.clip(np.round(seg), -32767, 32767).astype(np.int16)
 
 
-async def synth_word(word: str) -> Optional[np.ndarray]:
+async def synth_word(word: str, form: str = "mid") -> Optional[np.ndarray]:
     import edge_tts
     import miniaudio
 
-    text = CARRIER.format(word=word)
+    text = CARRIERS[form].format(word=word)
     for attempt in range(3):
         try:
             audio, bounds = bytearray(), []
@@ -138,7 +145,15 @@ async def synth_word(word: str) -> Optional[np.ndarray]:
             x = np.array(dec.samples, dtype=np.float64)
             # The target is the word after "ito" (the 4th boundary); match by text when possible.
             want = word.lower().strip(".,")
-            idx = next((i for i, b in enumerate(bounds) if b[0].lower().strip(".,") == want), None)
+            hits = [i for i, b in enumerate(bounds) if b[0].lower().strip(".,") == want]
+            # mid: the match right after "Sabihin mo ito," (position 3), not a carrier word
+            # ("sabihin", "mo", "ito" are in the carrier too); end: the last match.
+            if form == "end":
+                idx = hits[-1] if hits else None
+            else:
+                idx = min(hits, key=lambda i: abs(i - 3)) if hits else None
+            if idx is None and form == "end" and bounds:
+                idx = len(bounds) - 1
             if idx is None:
                 after = [i for i, b in enumerate(bounds) if b[0].lower().strip(".,") == "ito"]
                 idx = after[0] + 1 if after and after[0] + 1 < len(bounds) else None
@@ -155,18 +170,18 @@ async def synth_word(word: str) -> Optional[np.ndarray]:
     return None
 
 
-async def run(slugs: List[str], target_rms: float) -> Tuple[List[str], List[str]]:
+async def run(slugs: List[str], target_rms: float, form: str = "mid") -> Tuple[List[str], List[str]]:
     sem = asyncio.Semaphore(4)
     forms = spoken_forms()
     done, failed = [], []
 
     async def one(slug: str) -> None:
         async with sem:
-            seg = await synth_word(forms.get(slug, slug))
+            seg = await synth_word(forms.get(slug, slug), form)
         if seg is None:
             failed.append(slug)
             return
-        path = os.path.join(MID_DIR, f"{slug}.wav")
+        path = os.path.join(FORM_DIRS[form], f"{slug}.wav")
         tmp = path + ".part"
         with wave.open(tmp, "wb") as w:
             w.setnchannels(1)
@@ -183,17 +198,19 @@ async def run(slugs: List[str], target_rms: float) -> Tuple[List[str], List[str]
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("words", nargs="*", help="only these words (default: the whole word bank)")
-    ap.add_argument("--force", action="store_true", help="rebuild existing mid forms")
+    ap.add_argument("--force", action="store_true", help="rebuild existing forms")
+    ap.add_argument("--form", choices=sorted(FORM_DIRS), default="mid", help="mid (default) or end")
     args = ap.parse_args()
 
-    os.makedirs(MID_DIR, exist_ok=True)
+    out_dir = FORM_DIRS[args.form]
+    os.makedirs(out_dir, exist_ok=True)
     slugs = [w.lower().replace("'", "") for w in args.words] or bank_slugs()
     if not args.force:
-        slugs = [s for s in slugs if not os.path.isfile(os.path.join(MID_DIR, f"{s}.wav"))]
-    print(f"{len(slugs)} mid-sentence word forms to build.")
+        slugs = [s for s in slugs if not os.path.isfile(os.path.join(out_dir, f"{s}.wav"))]
+    print(f"{len(slugs)} {args.form} word forms to build.")
     if not slugs:
         return 0
-    done, failed = asyncio.run(run(slugs, bank_target_rms()))
+    done, failed = asyncio.run(run(slugs, bank_target_rms(), args.form))
     print(f"Built {len(done)}; failed {len(failed)}{': ' + ', '.join(failed) if failed else ''}")
     return 1 if failed else 0
 
