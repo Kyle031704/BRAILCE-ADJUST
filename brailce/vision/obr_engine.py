@@ -24,6 +24,7 @@ import logging
 import math
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
@@ -1492,6 +1493,13 @@ class OBREngine:
     #   "shadow"   : side-lit embossed dots (bright cap + one-directional shadow), see detect_shadow_dots()
     #   "auto"     : classic DoG detector, ink + embossed
     #   "embossed" : classic DoG detector, embossed_only=True (rejects nearby handwriting/print)
+    # time.monotonic() after which scan_frame() stops trying further strategies (set by
+    # Scanner Mode per scan, so a hopeless frame does not keep the CPU busy). None = no limit.
+    deadline: Optional[float] = None
+
+    def _past_deadline(self) -> bool:
+        return self.deadline is not None and time.monotonic() > self.deadline
+
     SCAN_STRATEGIES: Tuple[Tuple[bool, str], ...] = (
         (False, "shadow"),
         (False, "auto"),
@@ -1585,6 +1593,50 @@ class OBREngine:
     # Frames with this much colour (90th percentile chroma) also get a colour read that
     # competes with the grayscale read.
     COLOR_RETRY_CHROMA: float = 25.0
+
+    @staticmethod
+    def _erase_non_dot_blobs(gray: np.ndarray) -> Tuple[np.ndarray, int]:
+        """
+        Paint over dot-coloured regions that are far bigger than a Braille dot.
+
+        On alphabet charts the print letters (A, B, C ...) and the frame border usually
+        share the dots' colour, so in the colour-contrast image they turn as dark as the
+        dots. They push the dark-pixel share past the "not paper" gate and confuse the dot
+        grid. The typical dot size is the median size of the dark blobs (dots outnumber
+        letters); any blob several dots wide or with many dots' area is filled with board.
+        Noisy frames are left untouched: erasing their big speckle clusters would hide the
+        noise from the presence gates that are meant to reject them.
+        """
+        try:
+            blur = cv2.GaussianBlur(gray, (5, 5), 0)
+            if 1.4826 * float(np.median(np.abs(gray.astype(np.float32) - blur.astype(np.float32)))) > 8.0:
+                return gray, 0
+            dark = (gray < 130).astype(np.uint8)
+            num, labels, stats, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+            if num <= 1:
+                return gray, 0
+            areas = stats[1:, cv2.CC_STAT_AREA].astype(np.float64)
+            sizes = np.maximum(stats[1:, cv2.CC_STAT_WIDTH], stats[1:, cv2.CC_STAT_HEIGHT]).astype(np.float64)
+            real = areas >= 4
+            if int(real.sum()) < 4:
+                return gray, 0
+            dot_area = float(np.median(areas[real]))
+            dot_d = max(2.0, float(np.sqrt(dot_area * 4.0 / np.pi)))
+            big = (sizes > 3.2 * dot_d) | (areas > 6.0 * dot_area)
+            idx = np.nonzero(big)[0] + 1
+            if idx.size == 0:
+                return gray, 0
+            out = gray.copy()
+            mask = np.isin(labels, idx).astype(np.uint8)
+            # Grow the mask about one dot width: the blurred rim of a letter stays mid-gray
+            # and would otherwise survive as a ring of tiny fake dots.
+            k = int(max(5, round(dot_d))) | 1
+            mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)), iterations=1)
+            out[mask > 0] = 230
+            return out, int(idx.size)
+        except Exception as exc:
+            logger.debug("_erase_non_dot_blobs failed: %s", exc)
+            return gray, 0
 
     @classmethod
     def color_contrast_image(cls, image: np.ndarray) -> Tuple[Optional[np.ndarray], Dict[str, Any]]:
@@ -1681,6 +1733,8 @@ class OBREngine:
             full_lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
             proj = (full_lab[:, :, 1] - 128.0 - mean[0]) * axis[0] + (full_lab[:, :, 2] - 128.0 - mean[1]) * axis[1]
             gray = np.clip(30.0 + (proj - m_dot) / (m_board - m_dot) * 200.0, 0, 255).astype(np.uint8)
+            gray, n_erased = cls._erase_non_dot_blobs(gray)
+            info["erased_blobs"] = n_erased
             return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), info
         except Exception as exc:
             logger.debug("color_contrast_image failed: %s", exc)
@@ -1716,6 +1770,8 @@ class OBREngine:
 
         # Colourful frame where brightness also separates: both reads compete on score.
         res_g = self._scan_variant(image, strategies)
+        if self._past_deadline():
+            return _tag(res_g, False)
         res_c = self._scan_variant(color_img, strategies)
         if self._score_result(res_c) > self._score_result(res_g):
             return _tag(res_c, True)
@@ -1740,6 +1796,8 @@ class OBREngine:
         first_fail_hist: Optional[Tuple[Any, ...]] = None
         skip_classic = False
         for idx, (full, kind) in enumerate(strategies):
+            if idx > 0 and self._past_deadline():
+                break
             if isinstance(kind, bool):  # legacy (full_frame, embossed_only)
                 kind = "embossed" if kind else "auto"
             if skip_classic and kind != "shadow":

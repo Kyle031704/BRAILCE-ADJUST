@@ -194,6 +194,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "iou_threshold": 0.45,
         "use_yolo_secondary": False,
         "announce_capital_sign": False,
+        # Scanner gives up and says "No braille detected" when a scan takes longer than this
+        "scan_timeout_seconds": 7.0,
         "test_image_path": "",
     },
 }

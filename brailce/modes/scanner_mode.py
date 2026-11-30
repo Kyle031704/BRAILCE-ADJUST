@@ -90,6 +90,9 @@ class ScannerMode(BaseMode):
         # Once the user has pressed Enter they already know the distance is right:
         # never speak "Distance is good" again until Clear or re-entering Scanner Mode.
         self._distance_ok_muted: bool = False
+        # Each scan gets an id; the 7 s watchdog bumps it so a late result is ignored.
+        self._scan_id: int = 0
+        self._scan_lock = threading.Lock()
 
     @property
     def mode_type(self) -> AppMode:
@@ -513,12 +516,83 @@ class ScannerMode(BaseMode):
         if getattr(self.app, "speech", None):
             self.app.speech.speak_text(get_string("SCANNER_SCANNING", lang), interrupt=False)
 
-        threading.Thread(target=self._scan_worker, daemon=True).start()
+        with self._scan_lock:
+            self._scan_id += 1
+            scan_id = self._scan_id
+        timeout_s = self._scan_timeout_s()
+        obr = getattr(self.app, "obr", None)
+        if obr is not None:
+            # The engine stops trying more strategies once this passes
+            obr.deadline = time.monotonic() + timeout_s
+        threading.Thread(target=self._scan_worker, args=(scan_id,), daemon=True).start()
+        watchdog = threading.Timer(timeout_s, self._on_scan_timeout, args=(scan_id,))
+        watchdog.daemon = True
+        watchdog.start()
 
-    def _scan_worker(self) -> None:
+    def _scan_timeout_s(self) -> float:
+        cfg = getattr(self.app, "config", None)
+        if cfg and hasattr(cfg, "get"):
+            try:
+                return max(1.0, float(cfg.get("vision", "scan_timeout_seconds", default=7.0)))
+            except (TypeError, ValueError):
+                pass
+        return 7.0
+
+    def _claim_scan(self, scan_id: int) -> bool:
+        """
+        Atomically take ownership of a finished scan. Returns False when the watchdog
+        already reported it (too slow) or a newer scan started; afterwards the watchdog
+        for this scan does nothing.
+        """
+        with self._scan_lock:
+            if scan_id != self._scan_id:
+                return False
+            self._scan_id += 1
+            return True
+
+    def _on_scan_timeout(self, scan_id: int) -> None:
+        """Scan still running after the time limit: give up and say "No braille detected"."""
+        with self._scan_lock:
+            if scan_id != self._scan_id or not self._is_scanning:
+                return  # finished in time, cancelled, or a newer scan is running
+            self._scan_id += 1  # the worker's late result is now stale
+        if not self._preview_running or self._stop_readout_event.is_set():
+            self._is_scanning = False
+            return
+        print(f"Scanner result: readable=False reason=timeout (> {self._scan_timeout_s():.0f}s)", flush=True)
+        logger.warning("Scanner mode: scan took longer than %.1fs, reporting no braille", self._scan_timeout_s())
+        self.scanned_text = None
+        self._last_result = None
+        self._scanned_frame = None
+        self._braille_detected = None
+        self._distance_state = "no_braille"
+        self._last_distance_announced_state = None
+        self._announce_scan_failure("no_braille", self._lang())
+        self._is_scanning = False
+
+    def _announce_scan_failure(self, reason: str, lang: str) -> None:
+        """Show + speak the message for an unreadable scan."""
+        key = self._REASON_TO_STRING_KEY.get(reason, "SCANNER_NO_BRAILLE")
+        msg = get_string(key, lang)
+        if getattr(self.app, "display", None):
+            self.app.display.show_status(msg)
+        speech = getattr(self.app, "speech", None)
+        if not speech:
+            return
+        if reason == "no_braille" and lang == "fil":
+            # Resolve relative to the package, not the CWD (systemd/launcher CWD varies)
+            no_braille_wav = str(Path(__file__).resolve().parent.parent / "audio" / "filipino" / "no_braille_fil.wav")
+            if os.path.isfile(no_braille_wav) and AudioDeviceCoordinator.play_wav_file(
+                no_braille_wav, owner="scanner", timeout=4.0
+            ):
+                return
+        speech.speak_text(msg, interrupt=True)
+
+    def _scan_worker(self, scan_id: int = 0) -> None:
         """Capture candidate frames, run OBR engine, report actionable error or start readout."""
         lang = self._lang()
         result: Optional[Dict[str, Any]] = None
+        owned = False
         try:
             if not getattr(self.app, "obr", None):
                 self._report_camera_missing()
@@ -526,6 +600,9 @@ class ScannerMode(BaseMode):
 
             candidates = self._capture_candidate_frames()
             if not candidates:
+                owned = self._claim_scan(scan_id)
+                if not owned:
+                    return
                 if not self._camera_error_reported:
                     msg = get_string("SCANNER_NO_BRAILLE", lang)
                     if getattr(self.app, "display", None):
@@ -551,33 +628,16 @@ class ScannerMode(BaseMode):
             if self._stop_readout_event.is_set():
                 # Esc pressed during scan: discard result without announcements or readout
                 return
+            owned = self._claim_scan(scan_id)
+            if not owned:
+                # Too slow: the watchdog already said "No braille detected"
+                return
 
             if not readable or not text_res:
                 logger.warning("Scanner mode: scan unreadable, result=%r", result)
                 reason = str(result.get("reason", "no_braille"))
-                key = self._REASON_TO_STRING_KEY.get(reason, "SCANNER_NO_BRAILLE")
-                msg = get_string(key, lang)
                 self._braille_detected = False
-                if getattr(self.app, "display", None):
-                    self.app.display.show_status(msg)
-
-                speech = getattr(self.app, "speech", None)
-                if speech:
-                    if reason == "no_braille":
-                        if lang == "fil":
-                            # Resolve relative to the package, not the CWD (systemd/launcher CWD varies)
-                            no_braille_wav = str(
-                                Path(__file__).resolve().parent.parent / "audio" / "filipino" / "no_braille_fil.wav"
-                            )
-                            played = False
-                            if os.path.isfile(no_braille_wav):
-                                played = AudioDeviceCoordinator.play_wav_file(no_braille_wav, owner="scanner", timeout=4.0)
-                            if not played:
-                                speech.speak_text(msg, interrupt=True)
-                        else:
-                            speech.speak_text(msg, interrupt=True)
-                    else:
-                        speech.speak_text(msg, interrupt=True)
+                self._announce_scan_failure(reason, lang)
                 return
 
             self.scanned_text = text_res
@@ -588,22 +648,30 @@ class ScannerMode(BaseMode):
             logger.exception("Scanner worker encountered error: %s", exc)
             print(f"Scanner result: readable=False error={exc}", flush=True)
         finally:
-            # If scan was unreadable or failed: clear scan locks so preview + distance guidance resume
-            if result is None or not result.get("readable") or not str(result.get("text", "")).strip():
-                self.scanned_text = None
-                self._last_result = None
-                self._scanned_frame = None
-                self._braille_detected = None
-                self._distance_state = "no_braille"
-                self._last_distance_announced_state = None
-            # Start readout BEFORE releasing the scanning flag: otherwise there is a window where
-            # neither _is_scanning nor _is_reading is set, so the detector can talk over the
-            # readout and a second Enter can launch an overlapping scan.
-            try:
-                if self._last_result is not None and not self._stop_readout_event.is_set():
-                    self._start_readout_thread(self._last_result)
-            finally:
-                self._is_scanning = False
+            if not owned:
+                owned = self._claim_scan(scan_id)
+            # Not owned: the watchdog already reported this scan and released the scanner.
+            if owned:
+                self._finish_scan(result)
+
+    def _finish_scan(self, result: Optional[Dict[str, Any]]) -> None:
+        """Release the scanner after a scan this worker still owns."""
+        # If scan was unreadable or failed: clear scan locks so preview + distance guidance resume
+        if result is None or not result.get("readable") or not str(result.get("text", "")).strip():
+            self.scanned_text = None
+            self._last_result = None
+            self._scanned_frame = None
+            self._braille_detected = None
+            self._distance_state = "no_braille"
+            self._last_distance_announced_state = None
+        # Start readout BEFORE releasing the scanning flag: otherwise there is a window where
+        # neither _is_scanning nor _is_reading is set, so the detector can talk over the
+        # readout and a second Enter can launch an overlapping scan.
+        try:
+            if self._last_result is not None and not self._stop_readout_event.is_set():
+                self._start_readout_thread(self._last_result)
+        finally:
+            self._is_scanning = False
 
     def _decode_candidates(self, candidates: List[Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Any]]:
         """
@@ -620,6 +688,9 @@ class ScannerMode(BaseMode):
         score_fn = getattr(type(obr), "_score_result", None)
         for cand in candidates:
             if self._stop_readout_event.is_set():
+                break
+            deadline = getattr(obr, "deadline", None)
+            if best_result is not None and isinstance(deadline, (int, float)) and time.monotonic() > deadline:
                 break
             self._scanned_frame = cand
             res = obr.scan_frame(cand) if hasattr(obr, "scan_frame") else None
