@@ -1740,6 +1740,88 @@ class OBREngine:
             logger.debug("color_contrast_image failed: %s", exc)
             return None, info
 
+    def _scan_grid(self, image: np.ndarray, ink: bool = False) -> Optional[Dict[str, Any]]:
+        """Decode the aimed line with the lattice reader (grid_reader.py), or None."""
+        if cv2 is None or image is None or getattr(image, "size", 0) == 0:
+            return None
+        try:
+            from brailce.vision.grid_reader import read_center_line
+
+            planes = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image]
+            if image.ndim == 3:
+                # Coloured paper: the paper's brightest channel shows the shading best
+                # (on red paper the gray image is mostly the two nearly black channels).
+                med = [float(np.median(image[:, :, c])) for c in range(3)]
+                if max(med) - min(med) > 40:
+                    planes.insert(0, image[:, :, int(np.argmax(med))])
+            fit = None
+            for plane in planes:
+                fit = read_center_line(plane, self.deadline, ink)
+                if fit is not None or self._past_deadline():
+                    break
+            return self._grid_result(image, fit) if fit is not None else None
+        except Exception as exc:
+            logger.warning("Grid reader failed, using the older detectors: %s", exc)
+            return None
+
+    def _grid_result(self, image: np.ndarray, fit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Turn a lattice fit into the same result dict as decode_dots_to_text()."""
+        slope, lean, p, y0, cell0, pc, pcol = fit["params"]
+        inv = 1.0 / fit["scale"]
+        text, number, capital, word, prev = "", False, False, 0, None
+        cells: List[Dict[str, Any]] = []
+        boxes: List[Dict[str, Any]] = []
+        for k in sorted(fit["cells"]):
+            if prev is not None and k - prev > 1:
+                text += " "
+                number = capital = False
+                word += 1
+            prev = k
+            bits = fit["cells"][k]
+            char = self.BINARY_DICT.get("".join(map(str, bits)), UNKNOWN_CELL_CHAR)
+            dots = [i + 1 for i, b in enumerate(bits) if b]
+            x = cell0 + k * pc + 0.5 * pcol
+            qx, qy, mid = fit.get("curve", (0.0, 0.0, 0.0))
+            x += qx * (x - mid) ** 2
+            y = y0 + p + slope * (x - fit["cx"]) + qy * (x - mid) ** 2
+            cell = {"char": char, "kind": "char", "dots": dots, "word_index": word, "line_index": 0,
+                    "dots_str": "Dots " + "-".join(map(str, dots)), "x": x * inv, "y": y * inv}
+            boxes.append({"x": x * inv, "y": y * inv, "w": p * 1.6 * inv, "h": p * 2.6 * inv, "label": char})
+            if char in ("#", "^", ""):
+                number, capital = number or char == "#", char == "^"
+                if char:
+                    cells.append({**cell, "kind": "indicator"})
+                continue
+            cell["capitalized"] = False
+            if char == UNKNOWN_CELL_CHAR:
+                cell["kind"] = "unknown"
+            elif number:
+                char = self.NUM_MAP.get(char, char)
+                number = char.isdigit() or char in {".", ","}
+                cell["kind"] = "digit" if char.isdigit() else "char"
+            elif capital and char.isalpha():
+                cell["capitalized"], capital = True, False
+            cell["char"] = boxes[-1]["label"] = char
+            text += char
+            cells.append(cell)
+        text = " ".join(text.split())
+        if not any(c.isalnum() for c in text):
+            return None
+        points = [{"x": float(x) * inv, "y": float(y) * inv, "d": p * 0.5 * inv} for x, y in fit["dots"]]
+        dbg = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        for q in points:
+            cv2.circle(dbg, (int(q["x"]), int(q["y"])), max(3, int(q["d"] / 2)), (0, 255, 0), 1)
+        for b in boxes:
+            bx, by = int(b["x"] - b["w"] / 2), int(b["y"] - b["h"] / 2)
+            cv2.rectangle(dbg, (bx, by), (bx + int(b["w"]), by + int(b["h"])), (0, 0, 255), 1)
+        cv2.putText(dbg, f"DECODED: {text}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 0), 2)
+        self._record_history(dbg, True, text, "ok")
+        logger.info("Scanner result (grid, %s): dots=%d text=%r", fit["kind"], len(points), text)
+        return {"readable": True, "reason": "ok", "text": text, "words": text.split(), "cells": cells,
+                "boxes": boxes, "dots": points, "skew_deg": math.degrees(math.atan(slope)),
+                "dot_pitch": p * inv, "dot_diameter": p * 0.5 * inv,
+                "strategy": {"full_frame": False, "embossed_only": fit["kind"] == "embossed", "detector": "grid"}}
+
     def scan_frame(self, image: np.ndarray, strategies: Optional[Sequence[Tuple[bool, Any]]] = None) -> Dict[str, Any]:
         """
         Decode one camera frame: plain Braille pages and coloured Braille.
@@ -1750,7 +1832,30 @@ class OBREngine:
         - Colourful frame where brightness also separates: grayscale and colour reads
           compete on score.
         Set BRAILCE_COLOR_SCAN=0 to disable the colour path.
+
+        The grid reader goes first: it ignores handwriting, dirt and holes around the aimed
+        line and also reads embossed dots on coloured paper, where the dots have the paper's
+        own colour. When it is not convinced, the detectors below decide.
+        Set BRAILCE_GRID_READER=0 to disable it.
         """
+        if self._use_grid(strategies):
+            grid = self._scan_grid(image)
+            if grid is not None:
+                return grid
+        res = self._scan_classic(image, strategies)
+        # Printed (ink) Braille among scribbles: only when the older detectors cannot read it
+        if self._use_grid(strategies) and not self._is_clean(res) and not self._past_deadline():
+            return self._scan_grid(image, ink=True) or res
+        return res
+
+    @staticmethod
+    def _use_grid(strategies: Optional[Sequence[Any]]) -> bool:
+        """The grid reader reads one line, so it is off in all-lines mode."""
+        return (strategies is None and os.environ.get("BRAILCE_GRID_READER", "1") != "0"
+                and os.environ.get("BRAILCE_SCAN_ALL_LINES", "") != "1")
+
+    def _scan_classic(self, image: np.ndarray, strategies: Optional[Sequence[Tuple[bool, Any]]] = None) -> Dict[str, Any]:
+        """Dot-detector strategies, on the gray and/or colour-contrast image (see scan_frame)."""
         color_img: Optional[np.ndarray] = None
         info: Dict[str, Any] = {}
         if os.environ.get("BRAILCE_COLOR_SCAN", "1") != "0":

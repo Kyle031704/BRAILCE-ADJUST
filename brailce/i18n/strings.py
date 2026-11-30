@@ -168,7 +168,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "fil": "Haba: {count} titik | Pindutin ang ENTER para magtanong",
     },
     "AI_STATUS_COMPLETE": {
-        "en": "Answer complete. Press any key to type or TAB.",
+        "en": "Answer complete. Type again, or Space + Enter to switch mode.",
         "fil": "Tapos na ang sagot. Pindutin ang anumang pindutan.",
     },
     "AI_THINKING_INDICATOR": {

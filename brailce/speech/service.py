@@ -18,6 +18,7 @@ import subprocess
 import threading
 from typing import Any, Dict, Optional, Tuple
 
+from brailce.i18n.fil_keys import get_filipino_deleted_sentence
 from brailce.speech.audio_device import AudioDeviceCoordinator
 from brailce.speech.base import SpeechEngine
 from brailce.speech.normalizer import (
@@ -272,15 +273,22 @@ class SpeechService(SpeechEngine):
 
     def speak_deleted(self, character: str) -> None:
         """
-        Backspace feedback: "deleted, a" (English) / "binura, ey" (Filipino), so the
-        user hears which character was removed. In Filipino the word and the letter
-        both go on the single Filipino worker; in English both go on the character
-        engine. Either way they play in order. Space is said as "space" / "ispeys".
+        Backspace feedback, so the user hears which character was removed:
+        "a, deleted" (English) / "Binura ang letrang ey." (Filipino, one recorded
+        sentence). Characters without a sentence, the Abakada letter style and the
+        English letter voice say "binura" and then the character.
         """
         if not character or self._behavior == "completed_text_only":
             return
 
         if self._language == "fil":
+            sentence = None
+            if self._filipino_letter_voice == "filipino" and self._letter_style_is_default():
+                sentence = get_filipino_deleted_sentence(character)
+            if sentence:
+                self.filipino_engine.enqueue_text(sentence)
+                self._record_utterance("deleted", character, {"character": character, "lang": "fil"})
+                return
             self.speak_word_clean(self.DELETED_WORD["fil"])
             if character == " ":
                 self.speak_word_clean(self.SPACE_WORD["fil"])
@@ -293,9 +301,12 @@ class SpeechService(SpeechEngine):
         spoken = "space." if character == " " else normalize_for_piper(character, is_character=True)
         self._record_utterance("deleted", spoken or character, {"character": character})
         with self._lock:
-            self._character_engine.speak(self.DELETED_WORD["en"] + ".", interrupt=False)
             if spoken:
                 self._character_engine.speak(spoken, interrupt=False)
+            self._character_engine.speak(self.DELETED_WORD["en"] + ".", interrupt=False)
+
+    def _letter_style_is_default(self) -> bool:
+        return (getattr(self, "filipino_letter_style", None) or "english_names") == "english_names"
 
     def speak_word_now(self, word: str, max_wait: float = 6.0) -> bool:
         """Speak a word and return only after it has played (Scanner readout).

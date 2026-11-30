@@ -214,7 +214,7 @@ class MathMode(BaseMode):
         logger.info("MathMode: SPACE")
 
     def _handle_backspace(self) -> None:
-        """Remove the last character and say which one was removed ("deleted, plus" / "binura, ...")."""
+        """Remove the last character and say which one was removed ("plus, deleted" / "Binura ang plus.")."""
         removed = self.state.backspace_math()
         lang = self.state.language if self.state else "en"
         from brailce.i18n.strings import get_string

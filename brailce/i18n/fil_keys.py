@@ -140,6 +140,29 @@ KEYSTROKE_FILENAME_MAP: Dict[str, str] = {
 }
 
 
+# Backspace feedback is one whole sentence ("Binura ang letrang ey."), pre-rendered in
+# the sentence bank by tools/prerender_filipino_bank.py so it sounds natural offline.
+DELETED_NAMES: Dict[str, str] = {
+    **{k: f"letrang {v}" for k, v in {
+        "A": "ey", "B": "bi", "C": "si", "D": "di", "E": "i", "F": "ef", "G": "dyi", "H": "eych",
+        "I": "ay", "J": "dyey", "K": "key", "L": "el", "M": "em", "N": "en", "\u00d1": "enye", "O": "o",
+        "P": "pi", "Q": "kyu", "R": "ar", "S": "es", "T": "ti", "U": "yu", "V": "vi", "W": "dobolyu",
+        "X": "eks", "Y": "way", "Z": "zi",
+    }.items()},
+    **{str(i): f"numerong {v}" for i, v in enumerate(
+        ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"))},
+    "+": "plus", "-": "minus", "*": "times", "/": "divide", "=": "equals",
+    ".": "tuldok", ",": "kuwit", "?": "tandang pananong", "!": "tandang padamdam",
+    "'": "apostrophe", ":": "colon", ";": "semicolon", "#": "number sign", " ": "space",
+}
+
+
+def get_filipino_deleted_sentence(char: str) -> Optional[str]:
+    """Sentence said when this character is erased, or None for an unnamed character."""
+    name = DELETED_NAMES.get((char or "").upper())
+    return f"Binura ang {name}." if name else None
+
+
 def get_filipino_keystroke_name(char: str, style: str = "english_names") -> str:
     """Return the natural spoken Filipino keystroke name for any character."""
     if not char:

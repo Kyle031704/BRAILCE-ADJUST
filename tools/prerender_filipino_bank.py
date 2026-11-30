@@ -12,6 +12,7 @@ such as "Kaya ang sagot ay 8.".
 What is rendered (Filipino only):
 - every spoken Filipino UI string without placeholders (brailce/i18n/strings.py);
 - everyday Grade 1 sentences for Free Input / AI (tools/filipino_common_sentences.txt);
+- Backspace feedback ("Binura ang letrang ey."), one per character;
 - battery level and charging 0-100 %, volume 0-100 %;
 - Math: every addition with a sum up to 100, every subtraction of numbers
   0-100 (every explanation sentence), multiplication 0-10 x 0-10,
@@ -39,6 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from brailce.braille.arithmetic import SafeArithmetic  # noqa: E402
+from brailce.i18n.fil_keys import DELETED_NAMES, get_filipino_deleted_sentence  # noqa: E402
 from brailce.i18n.strings import STRINGS, get_string  # noqa: E402
 from brailce.speech.filipino_engine import (  # noqa: E402
     SENTENCE_BANK_SUBDIR,
@@ -147,7 +149,7 @@ def main() -> int:
     args = ap.parse_args()
     logging.disable(logging.CRITICAL)
 
-    groups = {"UI": ui_texts(), "common sentences": common_texts(),
+    groups = {"UI": ui_texts(), "deleted": [get_filipino_deleted_sentence(c) for c in DELETED_NAMES], "common sentences": common_texts(),
               "battery/volume": battery_texts(), "math": math_texts()}
     all_sent: Dict[str, str] = {}
     for name, texts in groups.items():

@@ -253,7 +253,7 @@ class FreeInputMode(BaseMode):
             self.app.display.show_text_buffer("")
 
     def _handle_backspace(self) -> None:
-        """Remove the last character and say which one was removed ("deleted, a" / "binura, ey")."""
+        """Remove the last character and say which one was removed ("a, deleted" / "Binura ang letrang ey.")."""
         removed = self.state.backspace()
 
         if self.app.display:

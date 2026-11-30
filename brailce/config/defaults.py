@@ -85,7 +85,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "speak_each_character": True,
         "speak_words": True,
         "speak_control_events": False,
-        # Backspace says which character it removed ("deleted, a" / "binura, ey")
+        # Backspace says which character it removed ("a, deleted" / "Binura ang letrang ey.")
         "speak_deleted_character": True,
         # Voice for single letters in Filipino mode: "filipino" (default) or "english"
         "filipino_letter_voice": "filipino",

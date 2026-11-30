@@ -522,8 +522,10 @@ class ScannerMode(BaseMode):
         timeout_s = self._scan_timeout_s()
         obr = getattr(self.app, "obr", None)
         if obr is not None:
-            # The engine stops trying more strategies once this passes
-            obr.deadline = time.monotonic() + timeout_s
+            # The engine stops trying more strategies once this passes. It must be well before
+            # the watchdog: the step in progress still has to finish, and a line that was
+            # already read must be spoken instead of being thrown away as "no Braille".
+            obr.deadline = time.monotonic() + 0.6 * timeout_s
         threading.Thread(target=self._scan_worker, args=(scan_id,), daemon=True).start()
         watchdog = threading.Timer(timeout_s, self._on_scan_timeout, args=(scan_id,))
         watchdog.daemon = True

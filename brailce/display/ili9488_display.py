@@ -109,8 +109,8 @@ LCD_LABELS: Dict[str, Dict[str, str]] = {
                    "fil": "Subukan:  ano ang ulan?  ·  magkuwento ka"},
     "AI_ANSWER": {"en": "AI ANSWER", "fil": "SAGOT NG AI"},
     "CONTROLS": {"en": "CONTROLS", "fil": "MGA PINDUTAN"},
-    "KEY_ASK": {"en": "Ask the AI", "fil": "Itanong sa AI"},
-    "KEY_MODE": {"en": "Switch mode", "fil": "Palit mode"},
+    "KEY_ASK": {"en": "Ask the AI", "fil": "Itanong"},
+    "KEY_MODE": {"en": "Mode", "fil": "Mode"},
     "KEY_DELETE": {"en": "Delete", "fil": "Burahin"},
     "KEY_SCAN": {"en": "Scan page", "fil": "Basahin ang pahina"},
     "KEY_SOLVE": {"en": "Solve", "fil": "Lutasin"},
@@ -1000,7 +1000,7 @@ class ILI9488Display(DisplayDevice):
         self._key_chips(hbox[0] + 16, htop - 2, hbox[2] - 12, [
             ("ENTER", self._L("KEY_ASK")),
             ("BKSP", self._L("KEY_DELETE")),
-            ("TAB", self._L("KEY_MODE")),
+            ("SPACE+ENTER", self._L("KEY_MODE")),
         ])
 
         self.show_status(get_string("AI_STATUS_PROMPT", self._language, count=len(query)))
@@ -1103,7 +1103,7 @@ class ILI9488Display(DisplayDevice):
         self._key_chips(x0 + 16, y1 - 34, x1 - 12, [
             ("ENTER", self._L("KEY_SOLVE")),
             ("BKSP", self._L("KEY_DELETE")),
-            ("TAB", self._L("KEY_MODE")),
+            ("SPACE+ENTER", self._L("KEY_MODE")),
         ])
         self.show_status(get_string("MATH_STATUS_READY", self._language))
 
@@ -1223,7 +1223,7 @@ class ILI9488Display(DisplayDevice):
 
         self._key_chips(x0 + 16, y1 - 34, x1 - 12, [
             ("ENTER", self._L("KEY_SCAN")),
-            ("TAB", self._L("KEY_MODE")),
+            ("SPACE+ENTER", self._L("KEY_MODE")),
         ])
 
         st = status or get_string("SCANNER_STATUS_POSITION", self._language)

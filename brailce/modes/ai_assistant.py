@@ -242,7 +242,7 @@ class AIAssistantMode(BaseMode):
                 self.app.speech.speak_character(char_val)
 
     def _handle_backspace(self) -> None:
-        """Remove the last character and say which one was removed ("deleted, a" / "binura, ey")."""
+        """Remove the last character and say which one was removed ("a, deleted" / "Binura ang letrang ey.")."""
         if not self.state.ai_query_buffer:
             if self.app.display:
                 from brailce.i18n.strings import get_string
