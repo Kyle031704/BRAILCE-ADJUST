@@ -87,6 +87,9 @@ class ScannerMode(BaseMode):
         self._distance_state: str = "no_braille"
         self._last_distance_announce_time: float = 0.0
         self._last_distance_announced_state: Optional[str] = None
+        # Once the user has pressed Enter they already know the distance is right:
+        # never speak "Distance is good" again until Clear or re-entering Scanner Mode.
+        self._distance_ok_muted: bool = False
 
     @property
     def mode_type(self) -> AppMode:
@@ -147,6 +150,7 @@ class ScannerMode(BaseMode):
             # Any key cleanly interrupts active speech readout
             self._stop_readout(announce_stopped=True)
             if event.event_type == EventType.CLEAR_PRESSED:
+                self._distance_ok_muted = False
                 self._reset_scan_state()
             return
 
@@ -157,8 +161,10 @@ class ScannerMode(BaseMode):
             # Always interrupt active readout, clear old state, and trigger a fresh scan
             self._stop_readout(announce_stopped=False)
             self._reset_scan_state()
+            self._distance_ok_muted = True
             self._start_scan()
         elif event.event_type == EventType.CLEAR_PRESSED:
+            self._distance_ok_muted = False
             self._reset_scan_state()
 
     def _reset_scan_state(self) -> None:
@@ -270,7 +276,8 @@ class ScannerMode(BaseMode):
                         if not self.scanned_text and (now - self._last_distance_announce_time) >= 3.0:
                             prompt_key = None
                             if distance_state == "ok" and self._last_distance_announced_state != "ok":
-                                prompt_key = "SCANNER_DISTANCE_OK"
+                                if not self._distance_ok_muted:
+                                    prompt_key = "SCANNER_DISTANCE_OK"
                                 self._last_distance_announced_state = "ok"
                             elif distance_state == "too_far" and self._last_distance_announced_state != "too_far":
                                 prompt_key = "SCANNER_GUIDE_CLOSER"
@@ -862,6 +869,7 @@ class ScannerMode(BaseMode):
 
     def on_enter(self) -> None:
         logger.info("Entered Scanner Mode.")
+        self._distance_ok_muted = False
         self.scanned_text = None
         self._last_result = None
         self._is_scanning = False
