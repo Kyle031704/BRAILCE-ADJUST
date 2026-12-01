@@ -170,5 +170,35 @@ class TestAutoDriver:
         assert status.percentage == 80
         assert status.is_charging is True
 
+    def test_auto_finds_ups_hat_that_answers_later(self, sysfs_root: str, monkeypatch) -> None:
+        """UPS HAT silent at start-up (loose contact): found again without a restart."""
+        from brailce.power import auto as auto_mod
+        from brailce.power.base import PowerStatus
+
+        clock = [1000.0]
+        monkeypatch.setattr(auto_mod.time, "monotonic", lambda: clock[0])
+        monitor = AutoPowerMonitor(sysfs_root)
+        monitor._rpi._ups_type = None
+        probes = []
+
+        def fake_probe():
+            probes.append(clock[0])
+            if len(probes) >= 2:
+                monitor._rpi._ups_type = "max17048"
+
+        monkeypatch.setattr(monitor._rpi, "_init_i2c", fake_probe)
+        monkeypatch.setattr(monitor._rpi, "get_status",
+                            lambda: PowerStatus(percentage=64, is_charging=False,
+                                                is_plugged_in=False, status_text="UPS"))
+        assert monitor.get_status().percentage is None   # too soon to probe again
+        clock[0] += 16
+        assert monitor.get_status().percentage is None   # probed, still silent
+        clock[0] += 5
+        assert monitor.get_status().percentage is None   # waits between probes
+        clock[0] += 11
+        assert monitor.get_status().percentage == 64     # answered on the next probe
+        assert len(probes) == 2
+        assert "max17048" in monitor.driver_name
+
     def test_auto_is_power_monitor(self, sysfs_root: str) -> None:
         assert isinstance(AutoPowerMonitor(sysfs_root), PowerMonitor)

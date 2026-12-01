@@ -34,6 +34,12 @@ class PiPowerMonitor(PowerMonitor):
 
     def _init_i2c(self) -> None:
         """Attempt to detect I2C battery management chips (INA219, MAX17048)."""
+        if self._bus is not None:  # re-probe: release the previous handle first
+            try:
+                self._bus.close()
+            except Exception:
+                pass
+            self._bus = None
         try:
             import smbus2
             self._bus = smbus2.SMBus(1)
