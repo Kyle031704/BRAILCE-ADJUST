@@ -293,13 +293,20 @@ class PiperEngine(SpeechEngine):
         Instant zero-latency playback for single characters using pre-rendered WAV cache.
         Returns True if played successfully, False if file missing.
         """
+        wav_path = self.get_cached_character_path(character)
+        if not wav_path:
+            return False
+        return AudioDeviceCoordinator.play_wav_file(wav_path, owner="piper_cache", timeout=5.0)
+
+    def get_cached_character_path(self, character: str) -> Optional[str]:
+        """Pre-rendered WAV played when this character is typed, or None."""
         cache_dir = _find_cache_dir()
         if not cache_dir:
-            return False
+            return None
 
         clean = character.strip()
         if not clean:
-            return False
+            return None
 
         upper = clean.upper().rstrip(".")
 
@@ -330,13 +337,10 @@ class PiperEngine(SpeechEngine):
             fname = f"char_{upper}.wav"
 
         if not fname:
-            return False
+            return None
 
         wav_path = os.path.join(cache_dir, fname)
-        if not os.path.isfile(wav_path):
-            return False
-
-        return AudioDeviceCoordinator.play_wav_file(wav_path, owner="piper_cache", timeout=5.0)
+        return wav_path if os.path.isfile(wav_path) else None
 
     def get_cached_word_path(self, word: str) -> Optional[str]:
         """Return path to pre-rendered / cached English word WAV if it exists."""

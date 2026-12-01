@@ -18,7 +18,6 @@ import subprocess
 import threading
 from typing import Any, Dict, Optional, Tuple
 
-from brailce.i18n.fil_keys import get_filipino_deleted_sentence
 from brailce.speech.audio_device import AudioDeviceCoordinator
 from brailce.speech.base import SpeechEngine
 from brailce.speech.normalizer import (
@@ -93,6 +92,8 @@ class SpeechService(SpeechEngine):
         self._pitch = pitch
         self._language = "en"
         self._filipino_letter_voice = (filipino_letter_voice or "filipino").lower()
+        self._mode_intro_setting = "first_time"
+        self._introduced_modes: set = set()
         self._filipino_letter_style = (filipino_letter_style or "english_names").lower()
         self._filipino_voice = (filipino_voice or "friendly_prerendered_plus_offline").lower()
         self._filipino_pitch_semitones = filipino_pitch_semitones
@@ -274,21 +275,23 @@ class SpeechService(SpeechEngine):
     def speak_deleted(self, character: str) -> None:
         """
         Backspace feedback, so the user hears which character was removed:
-        "a, deleted" (English) / "Binura ang letrang ey." (Filipino, one recorded
-        sentence). Characters without a sentence, the Abakada letter style and the
-        English letter voice say "binura" and then the character.
+        "binura, h" (Filipino) / "deleted, h" (English).
+
+        The two recordings ("binura"/"deleted" and the letter exactly as it sounds when
+        typed) are trimmed and joined into one short clip played once, so it is quick
+        and a letter sounds the same when typed and when deleted. When a recording is
+        missing, the word and the character are spoken one after the other instead.
         """
         if not character or self._behavior == "completed_text_only":
             return
+        lang = self._language
+        joined = self._deleted_clip(character)
+        if joined:
+            self.filipino_engine.enqueue_wav(joined)
+            self._record_utterance("deleted", character, {"character": character, "lang": lang})
+            return
 
-        if self._language == "fil":
-            sentence = None
-            if self._filipino_letter_voice == "filipino" and self._letter_style_is_default():
-                sentence = get_filipino_deleted_sentence(character)
-            if sentence:
-                self.filipino_engine.enqueue_text(sentence)
-                self._record_utterance("deleted", character, {"character": character, "lang": "fil"})
-                return
+        if lang == "fil":
             self.speak_word_clean(self.DELETED_WORD["fil"])
             if character == " ":
                 self.speak_word_clean(self.SPACE_WORD["fil"])
@@ -299,11 +302,46 @@ class SpeechService(SpeechEngine):
             return
 
         spoken = "space." if character == " " else normalize_for_piper(character, is_character=True)
-        self._record_utterance("deleted", spoken or character, {"character": character})
         with self._lock:
+            self._character_engine.speak(self.DELETED_WORD["en"] + ".", interrupt=False)
             if spoken:
                 self._character_engine.speak(spoken, interrupt=False)
-            self._character_engine.speak(self.DELETED_WORD["en"] + ".", interrupt=False)
+        self._record_utterance("deleted", character, {"character": character, "lang": lang})
+
+    def _deleted_clip(self, character: str) -> Optional[str]:
+        """Joined "binura/deleted + character" WAV, or None when a recording is missing."""
+        try:
+            from brailce.speech.clip_join import join_clips
+
+            if self._language == "fil":
+                if self._filipino_letter_voice != "filipino":
+                    return None
+                from brailce.speech.filipino_engine import (
+                    get_filipino_character_path, get_filipino_word_path)
+                word = get_filipino_word_path(self.DELETED_WORD["fil"])
+                if character == " ":
+                    char = get_filipino_word_path(self.SPACE_WORD["fil"])
+                else:
+                    clean = character.strip()
+                    char = get_filipino_character_path(clean.upper() if clean.isalpha() else clean)
+                return join_clips([word, char])
+
+            piper = self._character_engine
+            if not hasattr(piper, "get_cached_character_path"):
+                return None
+            spoken = "space" if character == " " else normalize_for_piper(character, is_character=True)
+            char = piper.get_cached_character_path(spoken or "")
+            word = piper.get_cached_word_path(self.DELETED_WORD["en"])
+            if not word and char and hasattr(piper, "synthesize_to_wav"):
+                # First time only: record "deleted" into the English word cache
+                from brailce.speech.piper_engine import _find_words_cache_dir
+                path = os.path.join(_find_words_cache_dir(create=True), "word_deleted.wav")
+                if piper.synthesize_to_wav("deleted", path, carrier_slice=True):
+                    word = path
+            return join_clips([word, char])
+        except Exception as exc:
+            logger.debug("Deleted clip unavailable for %r: %s", character, exc)
+            return None
 
     def _letter_style_is_default(self) -> bool:
         return (getattr(self, "filipino_letter_style", None) or "english_names") == "english_names"
@@ -560,35 +598,56 @@ class SpeechService(SpeechEngine):
 
     def speak_mode_intro(self, mode: Any, interrupt: bool = True) -> str:
         """
-        Return the localized mode intro text from i18n and enqueue it on the
-        single unified speech queue for the active language (zero overlapping threads).
-        """
-        from brailce.i18n.strings import get_mode_intro
-        intro = get_mode_intro(mode, language=self._language)
+        Announce a mode on the speech queue (never blocks, so Space+Enter can switch
+        again right away and cut the announcement short).
 
-        if self._language == "fil":
-            from brailce.speech.filipino_engine import get_filipino_mode_path
-            mode_wav = get_filipino_mode_path(mode)
-            if interrupt:
-                self.stop()
-            self._record_utterance("text", intro, {"mode": str(mode), "lang": "fil"})
-            if mode_wav and os.path.isfile(mode_wav):
-                from brailce.speech.audio_device import AudioDeviceCoordinator
-                AudioDeviceCoordinator.play_wav_file(mode_wav, owner="mode_intro", timeout=10.0)
-            else:
-                self.filipino_engine.enqueue_text(intro, interrupt=False)
+        speech.mode_intro decides how much is said:
+          "first_time" (default): the full intro with its instruction the first time a
+                                  mode is entered after start-up, then only its name;
+          "always": always the full intro;  "name_only": always only the name.
+        Returns the text that is said.
+        """
+        from brailce.i18n.strings import get_mode_intro, get_mode_name
+
+        key = getattr(mode, "name", str(mode)).lower()
+        setting = (getattr(self, "_mode_intro_setting", None) or "first_time").lower()
+        full = setting == "always" or (setting == "first_time" and key not in self._introduced_modes)
+        self._introduced_modes.add(key)
+        if interrupt:
+            self.stop()
+
+        if full:
+            text = get_mode_intro(mode, language=self._language)
+            from brailce.speech.filipino_engine import get_english_mode_path, get_filipino_mode_path
+            wav = get_filipino_mode_path(mode) if self._language == "fil" else get_english_mode_path(mode)
         else:
-            from brailce.speech.filipino_engine import get_english_mode_path
-            mode_wav = get_english_mode_path(mode)
-            if mode_wav and os.path.isfile(mode_wav):
-                if interrupt:
-                    self.stop()
-                self._record_utterance("text", intro, {"mode": str(mode), "lang": "en"})
-                from brailce.speech.audio_device import AudioDeviceCoordinator
-                AudioDeviceCoordinator.play_wav_file(mode_wav, owner="mode_intro", timeout=10.0)
-            else:
-                self.speak_text(intro, interrupt=interrupt)
-        return intro
+            text = get_mode_name(mode, language=self._language)
+            wav = None if self._language == "fil" else self._english_phrase_wav(text, "mode_name_" + key)
+        self._record_utterance("text", text, {"mode": str(mode), "lang": self._language})
+
+        if wav and os.path.isfile(wav):
+            self.filipino_engine.enqueue_wav(wav)
+        elif self._language == "fil":
+            self.filipino_engine.enqueue_text(text, interrupt=False)
+        else:
+            self.speak_text(text, interrupt=False)
+        return text
+
+    def _english_phrase_wav(self, text: str, cache_name: str) -> Optional[str]:
+        """Short English phrase recorded once by Piper into the word cache, or None."""
+        try:
+            from brailce.speech.piper_engine import _find_words_cache_dir
+            path = os.path.join(_find_words_cache_dir(create=False), cache_name + ".wav")
+            if os.path.isfile(path) and os.path.getsize(path) > 44:
+                return path
+            engine = self._character_engine
+            if hasattr(engine, "synthesize_to_wav"):
+                path = os.path.join(_find_words_cache_dir(create=True), cache_name + ".wav")
+                if engine.synthesize_to_wav(text, path):
+                    return path
+        except Exception as exc:
+            logger.debug("English phrase cache failed for %r: %s", text, exc)
+        return None
 
     def speak_language_switch(self, new_lang: str, interrupt: bool = True) -> str:
         """
@@ -729,7 +788,7 @@ class SpeechService(SpeechEngine):
         from brailce.speech.filipino_engine import FilipinoEngine
         FilipinoEngine.offline_only = bool(speech_cfg.get("filipino_offline_only", True))
 
-        return cls(
+        service = cls(
             character_engine=main_engine,
             text_engine=main_engine,
             piper_engine=piper if piper.is_available() else None,
@@ -746,6 +805,8 @@ class SpeechService(SpeechEngine):
             filipino_sentence_pause_ms=fil_sentence_pause,
             filipino_char_gap_ms=fil_char_gap,
         )
+        service._mode_intro_setting = str(speech_cfg.get("mode_intro", "first_time")).lower()
+        return service
 
 
 def speak_response_text(

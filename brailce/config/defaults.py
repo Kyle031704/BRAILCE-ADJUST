@@ -86,6 +86,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # USB headphones / USB speaker, when plugged in, play instead of the built-in
         # speaker (original sound, no loudness boost). false = always the built-in speaker.
         "prefer_usb_audio": True,
+        # Mode announcement on Space+Enter: "first_time" = name + instruction the first
+        # time each mode is entered after start-up, then only the name; "always" = always
+        # with the instruction; "name_only" = only the name ("Math Mode").
+        "mode_intro": "first_time",
         "filipino_pitch_semitones": 0.0,
         "word_gap_ms": 5,
         "speak_each_character": True,
