@@ -31,6 +31,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Optional substring filter on the USB keyboard device name for the
         # direct evdev path ("" = accept any keyboard)
         "usb_name_match": "",
+        # Ignore a second press of the same key within this many ms (keypad
+        # switch bounce: "h" -> "hh"). 0 = off.
+        "repeat_guard_ms": 150,
         # GPIO pin assignments — only used when device == "gpio"
         "gpio_pins": {
             "mode": None,
@@ -80,6 +83,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "loudness_boost_db": 0.0,
         "loudness_ceiling": 28000,
         "loudness_highpass_hz": 180,
+        # USB headphones / USB speaker, when plugged in, play instead of the built-in
+        # speaker (original sound, no loudness boost). false = always the built-in speaker.
+        "prefer_usb_audio": True,
         "filipino_pitch_semitones": 0.0,
         "word_gap_ms": 5,
         "speak_each_character": True,

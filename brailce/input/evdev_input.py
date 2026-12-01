@@ -160,6 +160,10 @@ class EvdevInputDevice(KeyboardInputDevice):
     RESCAN_SECONDS = 5.0  # hotplug re-enumeration when no keyboard found
     COMBO_WINDOW_S = 0.30  # Space + Enter pressed within this window -> Change Mode
     SELECT_TIMEOUT = 1.0  # keep the loop responsive to stop()
+    # A second press of the SAME key this soon after the first is switch bounce from the
+    # keypad ("h" coming out as "hh" / "hhh"), not a real press. A child re-pressing the
+    # same Braille chord on purpose takes far longer. Set input.repeat_guard_ms (0 = off).
+    DEFAULT_REPEAT_GUARD_S = 0.15
 
     # evdev KEY_* suffix -> normalized app key name (shared vocabulary)
     KEY_NAME_BY_SUFFIX: Dict[str, str] = {
@@ -207,9 +211,13 @@ class EvdevInputDevice(KeyboardInputDevice):
         self,
         mode_getter: Optional[callable] = None,
         name_match: Optional[str] = None,
+        repeat_guard_s: Optional[float] = None,
     ) -> None:
         super().__init__(mode_getter=mode_getter)
         self._name_match = name_match or None
+        self._repeat_guard_s = (self.DEFAULT_REPEAT_GUARD_S if repeat_guard_s is None
+                                else max(0.0, float(repeat_guard_s)))
+        self._last_press: Dict[str, float] = {}
         self._modifiers: Set[str] = set()
         self._held_keys: Set[str] = set()
         self._last_space_time: float = 0.0
@@ -354,12 +362,17 @@ class EvdevInputDevice(KeyboardInputDevice):
 
             if name is None:
                 return
+            now = time.time()
+            last = self._last_press.get(name)
+            self._last_press[name] = now
+            if last is not None and 0.0 <= now - last < self._repeat_guard_s:
+                logger.debug("evdev: ignored bounce of %r (%.0f ms)", name, (now - last) * 1000)
+                return
             # Space + Enter combo on standalone USB keypad -> Change Mode.
             # Decided by press TIMING only (both pressed within 0.30s). The old
             # "still held" check misfired on keypads without 2-key rollover (Custom
             # braille38): a lost Space key-up left Space "held" forever, so the next
             # Enter (e.g. Scan in Scanner Mode) jumped to the next mode (Free Input).
-            now = time.time()
             if name == "enter" and (now - self._last_space_time) < self.COMBO_WINDOW_S:
                 self._held_keys.add(name)
                 self._last_space_time = 0.0
@@ -406,10 +419,16 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
         name_match = str(config.get("input", "usb_name_match", default="") or "")
     except Exception:
         name_match = ""
+    try:
+        guard_ms = config.get("input", "repeat_guard_ms", default=None)
+        repeat_guard_s = None if guard_ms is None else float(guard_ms) / 1000.0
+    except Exception:
+        repeat_guard_s = None
 
     if device_type == "evdev":
         logger.info("Input: direct USB keyboard (evdev) selected by config.")
-        return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match)
+        return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
+                                    repeat_guard_s=repeat_guard_s)
     if device_type == "terminal":
         return KeyboardInputDevice(mode_getter=mode_getter)
     if device_type == "keyboard":
@@ -417,7 +436,8 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
         if evdev_module is not None:
             if usb_keyboard_present(evdev_module, name_match):
                 logger.info("Input auto: USB keyboard detected - direct evdev input.")
-                return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match)
+                return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
+                                    repeat_guard_s=repeat_guard_s)
             if not _stdin_is_tty():
                 # Headless (brailce.service): never block on stdin; the
                 # evdev loop re-enumerates so the keyboard can be plugged
@@ -425,7 +445,8 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
                 logger.info(
                     "Input auto: no TTY - direct evdev input (hotplug tolerant)."
                 )
-                return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match)
+                return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
+                                    repeat_guard_s=repeat_guard_s)
         return KeyboardInputDevice(mode_getter=mode_getter)
 
     logger.warning(

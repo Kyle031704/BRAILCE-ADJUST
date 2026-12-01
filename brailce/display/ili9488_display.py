@@ -79,10 +79,10 @@ MODE_THEME: Dict[AppMode, Tuple[str, Tuple[int, int, int]]] = {
 }
 
 # Screen geometry (480x320)
-HEADER_H = 40
+HEADER_H = 48
 FOOTER_H = 30
 MARGIN = 12
-CONTENT_TOP = HEADER_H + 8          # 48
+CONTENT_TOP = HEADER_H + 8          # 56
 CONTENT_BOTTOM_GAP = 8               # space between content and footer
 CARD_RADIUS = 10
 
@@ -708,27 +708,29 @@ class ILI9488Display(DisplayDevice):
         self._draw.line([(0, HEADER_H), (self._width, HEADER_H)], fill=Palette.BORDER, width=1)
 
         # Mode pill
-        pill_font = self._f(13, True)
-        pill_w = self._tw(label, pill_font) + 28
-        self._rrect((MARGIN, 9, MARGIN + pill_w, 31), 11, fill=accent)
-        self._text_center(MARGIN + pill_w / 2, 20, label, 13, True, Palette.BG)
+        cy = HEADER_H / 2
+        pill_font = self._f(16, True)
+        pill_w = self._tw(label, pill_font) + 30
+        self._rrect((MARGIN, cy - 14, MARGIN + pill_w, cy + 14), 14, fill=accent)
+        self._text_center(MARGIN + pill_w / 2, cy, label, 16, True, Palette.BG)
 
         # Wordmark
-        self._text_center(self._width / 2, 20, "BRAILCE", 14, True, Palette.TEXT_2)
+        self._text_center(self._width / 2, cy, "BRAILCE", 18, True, Palette.TEXT_2)
 
         self._draw_battery()
 
     def _draw_battery(self) -> None:
         pct, is_charging = self._get_battery_info()
-        font = self._f(13, True)
+        font = self._f(16, True)
+        cy = HEADER_H / 2
         known = self._battery_known()
         label = "--" if not known else (f"{pct}%+" if is_charging else f"{pct}%")
         tw = self._tw(label, font)
         tx = self._width - MARGIN - tw
-        bw, bh = 26, 13
-        bx1 = tx - 9
+        bw, bh = 30, 16
+        bx1 = tx - 10
         bx0 = bx1 - bw
-        by0 = 20 - bh / 2
+        by0 = cy - bh / 2
         by1 = by0 + bh
 
         if not known:
@@ -748,11 +750,11 @@ class ILI9488Display(DisplayDevice):
             if is_charging:
                 cx = (bx0 + bx1) / 2
                 self._polygon(
-                    [(cx + 2, by0 - 1), (cx - 5, 20 + 1), (cx - 0.5, 20 + 1),
-                     (cx - 2, by1 + 1), (cx + 5, 20 - 1), (cx + 0.5, 20 - 1)],
+                    [(cx + 2, by0 - 1), (cx - 5, cy + 1), (cx - 0.5, cy + 1),
+                     (cx - 2, by1 + 1), (cx + 5, cy - 1), (cx + 0.5, cy - 1)],
                     fill=Palette.TEXT,
                 )
-        self._text_center(tx + tw / 2, 20, label, 13, True, Palette.TEXT if known else Palette.TEXT_3)
+        self._text_center(tx + tw / 2, cy, label, 16, True, Palette.TEXT if known else Palette.TEXT_3)
 
     def _draw_footer(self, message: str, dot: Any = None, bg: Any = Palette.BG,
                      fg: Any = Palette.TEXT_2) -> None:

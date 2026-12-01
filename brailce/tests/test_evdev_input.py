@@ -235,6 +235,31 @@ class TestEvdevTranslation:
         dev._process_evdev_event(_press(FAKE_ECODES.KEY_A, value=2))
         assert collector == []
 
+    def test_bounce_of_same_key_ignored(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        """Keypad bounce: "h" pressed once must not come out as "hh" / "hhh"."""
+        clock = [100.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        for dt in (0.0, 0.03, 0.06):  # press, bounce, bounce (with key-ups between)
+            clock[0] = 100.0 + dt
+            dev._process_evdev_event(_press(FAKE_ECODES.KEY_H))
+            dev._process_evdev_event(_press(FAKE_ECODES.KEY_H, value=0))
+        assert [e.character for e in collector] == ["H"]
+        clock[0] = 100.4  # a real second press of the same letter ("ll" in "hello")
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_H))
+        assert [e.character for e in collector] == ["H", "H"]
+
+    def test_different_keys_fast_are_kept(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        clock = [50.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_H))
+        clock[0] = 50.02
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_I))
+        assert [e.character for e in collector] == ["H", "I"]
+
+    def test_repeat_guard_from_config(self, fake_evdev) -> None:
+        cfg = ConfigLoader({"input": {"device": "evdev", "repeat_guard_ms": 0}})
+        assert create_input_device(cfg)._repeat_guard_s == 0.0
+
     def test_unknown_keycode_ignored(self, dev, collector, fake_evdev) -> None:
         dev._process_evdev_event(_press(9999))
         assert collector == []

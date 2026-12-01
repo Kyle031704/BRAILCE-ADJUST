@@ -702,6 +702,7 @@ class SpeechService(SpeechEngine):
         else:
             main_engine = piper
 
+        AudioDeviceCoordinator.prefer_usb = bool(speech_cfg.get("prefer_usb_audio", True))
         try:
             AudioDeviceCoordinator.set_volume(max(0, min(100, volume)))
         except Exception as e:

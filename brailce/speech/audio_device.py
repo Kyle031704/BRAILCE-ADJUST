@@ -27,21 +27,21 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Optional
+from typing import Optional, Tuple
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 
-def _find_best_alsa_device() -> Optional[str]:
-    """Find the best hardware playback device, prioritizing I2S DAC (MAX98357A) and USB speakers."""
+def _playback_cards() -> Tuple[Optional[str], Optional[str]]:
+    """(I2S DAC card number, USB headphone/speaker card number) from /proc/asound."""
     cards_path = Path("/proc/asound/cards")
     if not cards_path.is_file():
-        return None
+        return None, None
+    dac_card = None
+    usb_card = None
     try:
         content = cards_path.read_text()
-        dac_card = None
-        usb_card = None
         for line in content.splitlines():
             line = line.strip()
             if line and line[0].isdigit() and "[" in line:
@@ -58,12 +58,30 @@ def _find_best_alsa_device() -> Optional[str]:
                         dac_card = num
                     elif "usb" in full and not any(k in full for k in ["cam", "webcam"]):
                         usb_card = num
-        chosen = dac_card or usb_card
-        if chosen is not None:
-            return f"plughw:{chosen},0"
     except Exception:
         pass
-    return None
+    return dac_card, usb_card
+
+
+def _find_usb_audio_device() -> Optional[str]:
+    """USB headphones / USB speaker plugged in right now (plughw:<N>,0), or None.
+
+    Off when speech.prefer_usb_audio is false (AudioDeviceCoordinator.prefer_usb)."""
+    if not AudioDeviceCoordinator.prefer_usb:
+        return None
+    usb_card = _playback_cards()[1]
+    return f"plughw:{usb_card},0" if usb_card is not None else None
+
+
+def _find_best_alsa_device() -> Optional[str]:
+    """Best hardware playback device: plugged-in USB headphones/speaker first
+    (when preferred), else the I2S DAC (MAX98357A), else any USB card."""
+    usb = _find_usb_audio_device()
+    if usb:
+        return usb
+    dac_card, usb_card = _playback_cards()
+    chosen = dac_card or usb_card
+    return f"plughw:{chosen},0" if chosen is not None else None
 
 
 class AudioDeviceCoordinator:
@@ -87,6 +105,11 @@ class AudioDeviceCoordinator:
       thread. Nothing else touches volume.
     - Never stream raw bytes or piped WAV data to aplay via stdin.
     """
+
+    # Plugged-in USB headphones / USB speaker take over from the built-in speaker
+    # (config speech.prefer_usb_audio). They get the original sound, without the
+    # loudness boost that is only meant for the small built-in speaker.
+    prefer_usb: bool = True
 
     _lock = threading.RLock()
     _active_process: Optional[subprocess.Popen] = None
@@ -215,6 +238,15 @@ class AudioDeviceCoordinator:
         if not wav_path or not os.path.isfile(wav_path):
             logger.debug("Audio file does not exist: %r", wav_path)
             return False
+
+        # USB headphones / speaker plugged in: play the original file there first.
+        if sys.platform != "win32":
+            usb_dev = _find_usb_audio_device()
+            if usb_dev:
+                with cls._lock:
+                    if cls._run_aplay(["aplay", "-D", usb_dev, "-q", wav_path], owner, timeout):
+                        return True
+                logger.debug("USB audio playback failed; using the built-in speaker.")
 
         # Optional loudness mastering (speech.loudness_boost_db > 0): play a mastered
         # COPY of the file, still passed whole to aplay. Off (0 dB) = original file.
