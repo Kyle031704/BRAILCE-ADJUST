@@ -99,8 +99,62 @@ def ink_candidates(diff: np.ndarray, sigma: float) -> Cands:
     return pts, s, None
 
 
-def _fit_rows(pts: np.ndarray, w: np.ndarray, h: int, cx: float) -> List[Tuple[float, float, float, float]]:
-    """Best (score, pitch, slope, y0) hypotheses for three parallel dot rows near the centre."""
+def ink_blob_candidates(diff: np.ndarray, h: int) -> Tuple[Cands, float]:
+    """
+    Solid round dark dots (printed / swell-paper Braille), and the sigma that suits them.
+
+    ink_candidates() wants a dot darker than the paper all around it; swell-paper dots are
+    so large (about 0.8 of the dot pitch) that a neighbouring dot sits inside that ring, so
+    only isolated dots were found and no letter could be built. Here the dark areas are
+    taken whole and every dot is found as a centre of thickness (distance-transform peak)
+    of the common dot radius, so dots that touch ("r", "t", "v") are still separate dots.
+    Pen strokes are thinner than a dot and a printed "o" is hollow, so neither has such
+    a centre.
+    """
+    empty = (np.zeros((0, 2)), np.zeros(0), None)
+    m = cv2.GaussianBlur(diff, (0, 0), 1.0)
+    thr = max(18.0, 5.0 * _noise(m))
+    mask = (m < -thr).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n <= 1:
+        return empty, 2.0
+    dt = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    # Typical dot radius from the round, solid, single-dot components
+    radii = []
+    for i in range(1, n):
+        x, y, bw, bh, area = (int(v) for v in stats[i])
+        if area < 6 or bw < 3 or bh < 3:
+            continue
+        if max(bw, bh) <= 1.4 * min(bw, bh) and area >= 0.6 * bw * bh:
+            radii.append(float(dt[y:y + bh, x:x + bw].max()))
+    if len(radii) < 5:
+        return empty, 2.0
+    r = float(np.median(radii))
+    if r < 1.5:
+        return empty, 2.0
+    k = max(3, int(round(1.2 * r)) | 1)
+    top = cv2.dilate(dt, np.ones((k, k), np.uint8))
+    ys, xs = np.nonzero((dt >= top) & (dt >= 0.65 * r) & (dt <= 1.6 * r))
+    if len(xs) < 5:
+        return empty, 2.0
+    # Merge plateau pixels of one dot (a flat top gives several equal maxima)
+    pts: List[List[float]] = []
+    for x, y in sorted(zip(xs.tolist(), ys.tolist()), key=lambda q: -dt[q[1], q[0]]):
+        if all((x - q[0]) ** 2 + (y - q[1]) ** 2 > (1.2 * r) ** 2 for q in pts):
+            pts.append([float(x), float(y)])
+    p = np.array(pts, dtype=np.float64)
+    if len(p) < 5:
+        return empty, 2.0
+    s = np.array([float(-m[int(y), int(x)]) * float(dt[int(y), int(x)]) for x, y in p])
+    # Keep the dots nearest the aimed line when the page is crowded
+    order = np.argsort(np.abs(p[:, 1] - h / 2.0))[:4 * MAX_CANDIDATES]
+    return (p[order], s[order], None), max(1.0, 4.0 * r / 10.5)
+
+
+def _fit_rows(pts: np.ndarray, w: np.ndarray, h: int, cx: float,
+              pitch_range: Optional[Tuple[float, float]] = None) -> List[Tuple[float, float, float, float]]:
+    """Best (score, pitch, slope, y0) hypotheses for three parallel dot rows near the centre.
+    pitch_range limits the dot pitch when the dot size is known (solid ink blobs)."""
     diff = pts[:, None, :] - pts[None, :, :]
     dist = np.hypot(diff[..., 0], diff[..., 1])
     axis = np.minimum(np.abs(diff[..., 0]), np.abs(diff[..., 1])) < 0.3 * dist
@@ -108,6 +162,10 @@ def _fit_rows(pts: np.ndarray, w: np.ndarray, h: int, cx: float) -> List[Tuple[f
     if len(near) < 4:
         return []
     pitches = np.array([7.5 * 1.05 ** i for i in range(42)])
+    if pitch_range is not None:
+        pitches = pitches[(pitches >= pitch_range[0]) & (pitches <= pitch_range[1])]
+        if not len(pitches):
+            return []
     votes = np.array([np.sum(np.abs(near - p) < 0.07 * p) / math.sqrt(p) for p in pitches])
     pitches = pitches[np.argsort(-votes)[:8]]
     out = []
@@ -361,19 +419,25 @@ def read_center_line(gray: np.ndarray, deadline: Optional[float] = None, ink: bo
     diff = _background_diff(g)
     best = None
     sets: List[Tuple[Cands, bool, float]] = []
+    pitch_ranges: Dict[int, Tuple[float, float]] = {}
     if ink:
-        sets = [(ink_candidates(diff, s), True, s) for s in (1.8, 3.0)]
+        blobs, blob_sigma = ink_blob_candidates(diff, h)
+        sets = [(blobs, True, blob_sigma)] + [(ink_candidates(diff, s), True, s) for s in (1.8, 3.0)]
+        # A dot is 0.4-0.9 of the dot pitch wide: bounds the pitch for the blob set
+        blob_d = blob_sigma * 10.5 / 2.0
+        pitch_ranges = {id(blobs): (blob_d * 1.05, blob_d * 2.8)}
     else:
         for sigma in (1.8, 2.5, 1.3, 3.6):
             sets += [(c, False, sigma) for c in embossed_candidates(diff, sigma)]
-    for (pts, s, shadow), is_ink, sigma in sets:
+    for cand, is_ink, sigma in sets:
+        pts, s, shadow = cand
         if len(s) < 5:
             continue
         if deadline is not None and time.monotonic() > deadline:
             break
         ref = float(np.median(np.sort(s)[::-1][:24]))
         wts = np.clip(s / max(ref, 1e-6), 0.0, 1.2)
-        for hyp in _fit_rows(pts, wts, h, w / 2.0)[:5]:
+        for hyp in _fit_rows(pts, wts, h, w / 2.0, pitch_ranges.get(id(cand)))[:5]:
             r = _fit_line(pts, wts, shadow, w / 2.0, hyp, h)
             # The cap size must suit the pitch (a dot is about half a pitch wide)
             if r is None:

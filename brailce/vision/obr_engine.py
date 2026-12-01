@@ -1740,6 +1740,8 @@ class OBREngine:
             logger.debug("color_contrast_image failed: %s", exc)
             return None, info
 
+    ink_first: bool = True
+
     def _scan_grid(self, image: np.ndarray, ink: bool = False) -> Optional[Dict[str, Any]]:
         """Decode the aimed line with the lattice reader (grid_reader.py), or None."""
         if cv2 is None or image is None or getattr(image, "size", 0) == 0:
@@ -1842,6 +1844,13 @@ class OBREngine:
             grid = self._scan_grid(image)
             if grid is not None:
                 return grid
+            # Printed / swell-paper Braille (solid black dots): the older detectors misread
+            # these large touching dots ("first event" -> "CAA"), so the ink lattice reader
+            # goes before them. It answers only on a convincing lattice fit.
+            if self.ink_first:
+                grid = self._scan_grid(image, ink=True)
+                if grid is not None:
+                    return grid
         res = self._scan_classic(image, strategies)
         # Printed (ink) Braille among scribbles: only when the older detectors cannot read it
         if self._use_grid(strategies) and not self._is_clean(res) and not self._past_deadline():

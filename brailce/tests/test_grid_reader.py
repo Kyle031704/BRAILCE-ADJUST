@@ -111,3 +111,40 @@ def test_plain_paper_gives_no_fit(engine):
     noise = cv2.GaussianBlur(rng.normal(0, 30, (480, 640)).astype(np.float32), (0, 0), 1.5)
     page = np.clip(170 + noise, 0, 255).astype(np.uint8)
     assert engine._scan_grid(cv2.cvtColor(page, cv2.COLOR_GRAY2BGR)) is None
+
+
+# ---------------------------------------------------------------------------
+# Printed / swell-paper Braille: large solid black dots that touch each other
+# ---------------------------------------------------------------------------
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+
+def test_swell_paper_black_dots_are_read(engine) -> None:
+    """Real Pi camera frame of swell paper: the older detectors read "CAA"."""
+    frame = cv2.imread(os.path.join(DATA, "real_swell_paper_first_event.jpg"))
+    result = engine.scan_frame(frame)
+    assert result["readable"] and result["text"] == "FIRST EVENT"
+    assert result["strategy"]["detector"] == "grid"
+
+
+def test_red_board_top_row(engine) -> None:
+    """Real frame of the red/green 3D-printed board aimed at the a-f row."""
+    frame = cv2.imread(os.path.join(DATA, "real_red_board_a_to_f.jpg"))
+    assert engine.scan_frame(frame)["text"] == "A B C D E F"
+
+
+def test_touching_ink_dots_are_separate_dots() -> None:
+    """Four touching dots of "r" (1-2-3-5) must give four dot centres, not one blob."""
+    from brailce.vision.grid_reader import _background_diff, ink_blob_candidates
+
+    page = np.full((240, 320), 220, np.uint8)
+    r = 6
+    for x, y in [(100, 100), (100, 113), (100, 126), (113, 113)]:  # r: touching dots
+        cv2.circle(page, (x, y), r, 40, -1)
+    for x in (160, 200, 240, 280):  # separate dots set the common size
+        cv2.circle(page, (x, 100), r, 40, -1)
+    cv2.circle(page, (60, 200), 6, 40, -1)
+    (pts, s, _), _ = ink_blob_candidates(_background_diff(page), 240)
+    near_r = [(x, y) for x, y in pts if 90 <= x <= 120 and 90 <= y <= 135]
+    assert len(near_r) == 4

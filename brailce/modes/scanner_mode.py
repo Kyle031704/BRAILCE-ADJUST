@@ -109,8 +109,8 @@ class ScannerMode(BaseMode):
     def _announce_capital_sign(self) -> bool:
         cfg = getattr(self.app, "config", None)
         if cfg and hasattr(cfg, "get"):
-            return bool(cfg.get("vision", "announce_capital_sign", default=False))
-        return False
+            return bool(cfg.get("vision", "announce_capital_sign", default=True))
+        return True
 
     def _get_char_pace_s(self) -> float:
         cfg = getattr(self.app, "config", None)
@@ -403,6 +403,71 @@ class ScannerMode(BaseMode):
             return path
         return None
 
+    @staticmethod
+    def _capital_flags(cells: List[Dict[str, Any]]) -> List[bool]:
+        """Per cell: is it a capital letter? One capital sign (dots 6) makes the next
+        letter a capital; two in a row make the rest of the word capitals."""
+        flags: List[bool] = []
+        pending = 0          # capital signs seen just before this cell
+        word_caps = False
+        key = None
+        for c in cells:
+            k = (c.get("line_index", 0), c.get("word_index", 0))
+            if k != key:
+                key, pending, word_caps = k, 0, False
+            ch = str(c.get("char", ""))
+            if c.get("kind") == "indicator":
+                if ch == "^":
+                    pending += 1
+                    if pending >= 2:
+                        word_caps = True
+                else:
+                    pending = 0
+                flags.append(False)
+                continue
+            is_letter = ch.isalpha()
+            cap = is_letter and (word_caps or pending > 0 or bool(c.get("capitalized")))
+            flags.append(cap)
+            pending = 0
+        return flags
+
+    @classmethod
+    def _cased_text(cls, cells: List[Dict[str, Any]]) -> str:
+        """Scanned text with real letter case: lowercase, capitals where marked."""
+        if not cells:
+            return ""
+        caps = cls._capital_flags(cells)
+        out: List[str] = []
+        key = None
+        for c, cap in zip(cells, caps):
+            k = (c.get("line_index", 0), c.get("word_index", 0))
+            if key is not None and k != key and out and out[-1] != " ":
+                out.append(" ")
+            key = k
+            if c.get("kind") == "indicator":
+                continue
+            ch = str(c.get("char", ""))
+            out.append(ch.upper() if cap else ch.lower())
+        return "".join(out).strip()
+
+    def _speak_capital(self) -> None:
+        """Say "capital" / "malaking titik" before a capital letter, played to the end
+        so it is heard before the letter."""
+        speech = getattr(self.app, "speech", None)
+        if not speech:
+            return
+        lang = self._lang()
+        word = get_string("SCANNER_CAPITAL", lang)
+        try:
+            if lang != "fil" and hasattr(speech, "_english_phrase_wav"):
+                wav = speech._english_phrase_wav(word, "word_capital")
+                if wav and AudioDeviceCoordinator.play_wav_file(wav, owner="scanner", timeout=3.0):
+                    return
+            if hasattr(speech, "speak_word_now"):
+                speech.speak_word_now(word)
+        except Exception as exc:
+            logger.debug("Capital announcement failed: %s", exc)
+
     def _speak_letter(self, ch: str) -> None:
         """
         Step 1 (Spell): Pronounce each letter individually with a short pause between letters,
@@ -642,7 +707,9 @@ class ScannerMode(BaseMode):
                 self._announce_scan_failure(reason, lang)
                 return
 
-            self.scanned_text = text_res
+            cased = self._cased_text(result.get("cells") or [])
+            same = cased.replace(" ", "").upper() == text_res.replace(" ", "").upper()
+            self.scanned_text = cased if cased and same else text_res
             self._last_result = result
             if getattr(self.app, "display", None):
                 self.app.display.show_text_buffer(self.scanned_text)
@@ -850,13 +917,13 @@ class ScannerMode(BaseMode):
                     speech.speak_text(text, interrupt=False)
                 return
 
-            announce_cap = self._announce_capital_sign()
+            caps = self._capital_flags(cells)
             cur_word: List[str] = []
             cur_has_unknown = False
             prev_word_idx: Optional[int] = None
             prev_line_idx: Optional[int] = None
 
-            for cell in cells:
+            for cell_no, cell in enumerate(cells):
                 if self._stop_readout_event.is_set():
                     return
 
@@ -884,6 +951,9 @@ class ScannerMode(BaseMode):
                     continue
 
                 ch = str(cell.get("char", "")).upper()
+                is_cap = caps[cell_no] and ch.isalpha()
+                # Letters show lowercase unless the Braille capital sign came before them
+                shown = ch if is_cap else ch.lower()
 
                 if display:
                     # One steady result screen (character + Braille cell + scanned text),
@@ -891,9 +961,9 @@ class ScannerMode(BaseMode):
                     # frame every letter made the slow SPI panel tear and flicker.
                     with self._display_batch(display):
                         if hasattr(display, "show_character"):
-                            display.show_character(ch)
+                            display.show_character(shown)
                         if dots_str and hasattr(display, "show_braille"):
-                            display.show_braille(ch, dots_str, "")
+                            display.show_braille(shown, dots_str, "")
                         if self.scanned_text and hasattr(display, "show_text_buffer"):
                             display.show_text_buffer(self.scanned_text)
 
@@ -906,6 +976,8 @@ class ScannerMode(BaseMode):
                     continue
 
                 cur_word.append(ch)
+                if is_cap and self._announce_capital_sign():
+                    self._speak_capital()
                 self._speak_letter(ch)
 
                 if self._stop_readout_event.wait(self._get_char_pace_s()):

@@ -911,7 +911,9 @@ class ILI9488Display(DisplayDevice):
         # Typed content renders in lowercase at the display layer (all modes).
         font = self._f(19)
         max_w = (x1 - x0) - 40
-        lines = self._wrap(text.lower(), font, max_w, max_lines=2, keep="tail") or [""]
+        # Scanned text keeps its case: capital letters come from the Braille capital sign
+        shown = text if mode == AppMode.SCANNER else text.lower()
+        lines = self._wrap(shown, font, max_w, max_lines=2, keep="tail") or [""]
         y = top + 1
         for line in lines:
             self._text((x0 + 16, y), line, size=19, fill=Palette.TEXT)
