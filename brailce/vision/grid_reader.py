@@ -37,6 +37,10 @@ LETTERS = {
 }
 RATIOS = np.arange(2.15, 3.01, 0.05)  # cell pitch / dot pitch
 SIGNS = {"001111", "000001"}  # number sign, capital sign
+_VALID_CODE = np.array([("".join("1" if c >> i & 1 else "0" for i in range(6)) in LETTERS | SIGNS)
+                        for c in range(64)])
+QUICK_RMS = 0.06
+MIN_INLIERS = 0.35
 
 
 def _peaks(resp: np.ndarray, thr: float, radius: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -287,6 +291,17 @@ def _rephase_groups(u, v, w, pp, yy, x0, pc, pcol, read):
     idx = np.nonzero(on_row)[0]
     if len(idx) < 2:
         return None
+    # Quick exit (most pages): the shared lattice already explains the line well
+    err0 = np.hypot(ex[idx], ey[idx])
+    inl0 = err0 < 0.27
+    if inl0.mean() < MIN_INLIERS:
+        return None  # a wrong pitch / lean guess: re-phasing its groups only costs time
+    if inl0.mean() >= 0.9 and float(np.sqrt(np.mean(err0[inl0] ** 2))) < QUICK_RMS:
+        cells0: Dict[int, List[int]] = {}
+        for a, b, c in zip(k[idx][inl0], col[idx][inl0], row[idx][inl0]):
+            cells0.setdefault(int(a), [0] * 6)[int(b) * 3 + int(c)] = 1
+        if all("".join(map(str, c)) in LETTERS or "".join(map(str, c)) in SIGNS for c in cells0.values()):
+            return None
     idx = idx[np.argsort(u[idx])]
     split = (2.0 * pc - pcol) - 0.35 * pp  # narrowest blank cell between two words
     groups = [[idx[0]]]
@@ -301,19 +316,28 @@ def _rephase_groups(u, v, w, pp, yy, x0, pc, pcol, read):
     changed = False
     for g in groups:
         g = np.array(g)
-        best = None
-        for d in sorted({0.0} | {float(((u[j] - c * pcol - x0 + 0.5 * pc) % pc) - 0.5 * pc)
-                                  for j in g for c in (0, 1)}, key=abs):
-            kk, cc, rr, xx, yy2 = _read_cells(u[g], v[g], pp, yy, x0 + d, pc, pcol)
-            err = np.hypot(xx, yy2)
-            sc = float((np.clip(1.0 - (err / 0.27) ** 2, 0, None) * w[g]).sum())
-            cells: Dict[int, List[int]] = {}
-            for a, b, c in zip(kk[err < 0.27], cc[err < 0.27], rr[err < 0.27]):
-                cells.setdefault(int(a), [0] * 6)[int(b) * 3 + int(c)] = 1
-            bad = sum(1 for c in cells.values() if "".join(map(str, c)) not in LETTERS | SIGNS)
-            sc -= bad * medw + 0.05 * medw * abs(d) / pc
-            if best is None or sc > best[0] + 1e-9:
-                best = (sc, d, kk, cc, rr, xx, yy2, bad)
+        # Every candidate phase at once: each dot as a left or a right column
+        ds = np.array(sorted({0.0} | {float(((u[j] - c * pcol - x0 + 0.5 * pc) % pc) - 0.5 * pc)
+                                      for j in g for c in (0, 1)}, key=abs))
+        ug, vg, wg = u[g][None, :], v[g][None, :], w[g][None, :]
+        org = x0 + ds[:, None]
+        kk = np.floor((ug - org + 0.5 * (pc - pcol)) / pc).astype(int)
+        rem = ug - org - kk * pc
+        cc = (rem > 0.5 * pcol).astype(int)
+        rr = np.broadcast_to(np.clip(np.round((vg - yy) / pp), 0, 2).astype(int), kk.shape)
+        xx = (rem - cc * pcol) / pp
+        yy2 = np.broadcast_to((vg - yy - rr * pp) / pp, kk.shape)
+        err = np.hypot(xx, yy2)
+        ok = err < 0.27
+        sc = (np.clip(1.0 - (err / 0.27) ** 2, 0, None) * wg).sum(1)
+        code = np.where(ok, 1 << (cc * 3 + rr), 0)
+        kidx = kk - kk.min()
+        acc = np.zeros((len(ds), int(kidx.max()) + 1), dtype=np.int64)
+        np.bitwise_or.at(acc, (np.repeat(np.arange(len(ds)), kk.shape[1]), kidx.ravel()), code.ravel())
+        bad = ((acc > 0) & ~_VALID_CODE[acc]).sum(1)
+        sc = sc - bad * medw - 0.05 * medw * np.abs(ds) / pc
+        i = int(np.argmax(sc > sc.max() - 1e-9))  # first (smallest shift) of the best
+        best = (float(sc[i]), float(ds[i]), kk[i], cc[i], np.array(rr[i]), xx[i], np.array(yy2[i]), int(bad[i]))
         # Only a phase that makes every cell of the group a real cell is trusted; a group
         # cut by the frame edge stays as it was (and is dropped as dirt later).
         if best is None or best[7] > 0:
