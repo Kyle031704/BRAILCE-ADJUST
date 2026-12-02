@@ -166,3 +166,37 @@ def test_number_line_boxes_are_read(engine, cx, cy, text) -> None:
     result = engine.scan_frame(frame)
     assert result["text"] == text
     assert result["strategy"]["detector"] == "grid"
+
+
+def test_black_dot_page_is_recognised_and_read_first(engine, monkeypatch) -> None:
+    """On the Pi the embossed reader used the whole time limit on swell paper, so the ink
+    reader never ran ("No braille detected"). Black-dot pages go to the ink reader first."""
+    from brailce.vision.grid_reader import is_ink_page
+
+    swell = cv2.imread(os.path.join(DATA, "real_swell_paper_first_event.jpg"))
+    assert is_ink_page(cv2.cvtColor(swell, cv2.COLOR_BGR2GRAY))
+    for name in ("real_embossed_sidelit_1.jpg", "real_embossed_sidelit_3.jpg", "real_embossed_scribbles.jpg"):
+        assert not is_ink_page(cv2.imread(os.path.join(DATA, name), 0)), name
+
+    calls = []
+    real = OBREngine._scan_grid
+
+    def spy(self, image, ink=False):
+        calls.append(ink)
+        return real(self, image, ink)
+
+    monkeypatch.setattr(OBREngine, "_scan_grid", spy)
+    assert engine.scan_frame(swell)["text"] == "FIRST EVENT"
+    assert calls == [True]  # the embossed reader was not needed at all
+
+
+def test_swell_paper_is_read_within_a_short_time_limit(engine) -> None:
+    """A tight deadline (as on the slower Pi) must still leave the ink reader its turn."""
+    import time
+    swell = cv2.imread(os.path.join(DATA, "real_swell_paper_first_event.jpg"))
+    engine.scan_frame(swell)  # warm up
+    engine.deadline = time.monotonic() + 1.5
+    try:
+        assert engine.scan_frame(swell)["text"] == "FIRST EVENT"
+    finally:
+        engine.deadline = None

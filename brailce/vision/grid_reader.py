@@ -39,6 +39,7 @@ RATIOS = np.arange(2.15, 3.01, 0.05)  # cell pitch / dot pitch
 SIGNS = {"001111", "000001"}  # number sign, capital sign
 _VALID_CODE = np.array([("".join("1" if c >> i & 1 else "0" for i in range(6)) in LETTERS | SIGNS)
                         for c in range(64)])
+INK_PAGE_DARKNESS = 75.0
 QUICK_RMS = 0.06
 MIN_INLIERS = 0.35
 
@@ -141,18 +142,49 @@ def ink_blob_candidates(diff: np.ndarray, h: int) -> Tuple[Cands, float]:
     ys, xs = np.nonzero((dt >= top) & (dt >= 0.65 * r) & (dt <= 1.6 * r))
     if len(xs) < 5:
         return empty, 2.0
-    # Merge plateau pixels of one dot (a flat top gives several equal maxima)
-    pts: List[List[float]] = []
-    for x, y in sorted(zip(xs.tolist(), ys.tolist()), key=lambda q: -dt[q[1], q[0]]):
-        if all((x - q[0]) ** 2 + (y - q[1]) ** 2 > (1.2 * r) ** 2 for q in pts):
-            pts.append([float(x), float(y)])
-    p = np.array(pts, dtype=np.float64)
+    # Merge plateau pixels of one dot (a flat top gives several equal maxima): touching
+    # maxima are one peak. A long ridge of maxima is the middle of a drawn line (box
+    # border, number line), not a dot; thousands of ridge pixels also made this slow.
+    peak = ((dt >= top) & (dt >= 0.65 * r) & (dt <= 1.6 * r)).astype(np.uint8)
+    pn, _, pstats, pcent = cv2.connectedComponentsWithStats(peak, connectivity=8)
+    cand = [(float(pcent[i][0]), float(pcent[i][1])) for i in range(1, pn)
+            if max(int(pstats[i][2]), int(pstats[i][3])) <= 2.0 * r + 2]
+    if len(cand) < 5:
+        return empty, 2.0
+    q = np.round(np.array(cand)).astype(int)
+    q = q[np.argsort(-dt[q[:, 1], q[:, 0]], kind="stable")]
+    alive = np.ones(len(q), bool)
+    for i in range(len(q)):  # strongest first; drop weaker peaks of the same dot
+        if alive[i]:
+            near = ((q[i + 1:, 0] - q[i, 0]) ** 2 + (q[i + 1:, 1] - q[i, 1]) ** 2) <= (1.2 * r) ** 2
+            alive[i + 1:] &= ~near
+    p = q[alive].astype(np.float64)
     if len(p) < 5:
         return empty, 2.0
     s = np.array([float(-m[int(y), int(x)]) * float(dt[int(y), int(x)]) for x, y in p])
     # Keep the dots nearest the aimed line when the page is crowded
     order = np.argsort(np.abs(p[:, 1] - h / 2.0))[:4 * MAX_CANDIDATES]
     return (p[order], s[order], None), max(1.0, 4.0 * r / 10.5)
+
+
+def is_ink_page(gray: np.ndarray) -> bool:
+    """
+    Solid black dots (printed / swell-paper Braille) rather than embossed ones?
+    Black dots are far darker than the page (about -90 of 128); the shadow of an embossed
+    dot or a pencil mark is not (-40 to -65). Takes about 0.1 s, so the scanner can start
+    with the right reader instead of spending its time limit on the wrong one.
+    """
+    if cv2 is None or gray is None or min(gray.shape[:2]) < 120:
+        return False
+    scale = min(1.0, 640.0 / max(gray.shape[:2]))
+    g = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else gray
+    diff = _background_diff(g)
+    (pts, s, _), _ = ink_blob_candidates(diff, g.shape[0])
+    if len(s) < 8:
+        return False
+    m = cv2.GaussianBlur(diff, (0, 0), 1.0)
+    dark = np.array([-m[int(y), int(x)] for x, y in pts])
+    return float(np.median(dark)) >= INK_PAGE_DARKNESS
 
 
 def _fit_rows(pts: np.ndarray, w: np.ndarray, h: int, cx: float,
@@ -361,14 +393,14 @@ def _rephase_groups(u, v, w, pp, yy, x0, pc, pcol, read):
     return (k, col, row, ex, ey) if changed else None
 
 
-def _fit_line(pts, w, shadow, cx, hyp, h) -> Optional[Dict[str, Any]]:
+def _fit_line(pts, w, shadow, cx, hyp, h) -> List[Dict[str, Any]]:
     _, p, slope, y0 = hyp
     v_all = pts[:, 1] - slope * (pts[:, 0] - cx)
     t = (v_all - y0) / p
     band = (t > -0.8) & (t < 2.8)
     rows = band & (np.abs(t - np.clip(np.round(t), 0, 2)) < 0.30)
     if rows.sum() < 4:
-        return None
+        return []
     x, v, ws = pts[rows, 0], v_all[rows], w[rows]
     best = []
     for lean in np.tan(np.radians(np.arange(-12, 12.1, 4.0))):
@@ -382,7 +414,7 @@ def _fit_line(pts, w, shadow, cx, hyp, h) -> Optional[Dict[str, Any]]:
         for i, j in enumerate(top):
             best.append((float(sc[i, j]) - 0.15 * abs(RATIOS[i] - 2.5), float(lean), float(pcs[i]), float(anchors[j])))
     best.sort(reverse=True)
-    result = None
+    results: Dict[bool, Optional[Dict[str, Any]]] = {False: None, True: None}
     wide = (t > -2.6) & (t < 4.6)  # a curved line leaves the straight band at its ends
     nx, ny, nw = pts[wide, 0], pts[wide, 1], w[wide]
     bx, by, bw = nx, ny, nw
@@ -431,7 +463,7 @@ def _fit_line(pts, w, shadow, cx, hyp, h) -> Optional[Dict[str, Any]]:
             rp = _rephase_groups(u2, v2, bw, pp, yy, x0, pc, pcol, read)
             if rp is not None:
                 reads.append(rp)
-            for k, col, row, ex, ey in reads:
+            for ri, (k, col, row, ex, ey) in enumerate(reads):
                 err = np.hypot(ex, ey)
                 inl = err < 0.27
                 if inl.sum() < 4:
@@ -477,12 +509,14 @@ def _fit_line(pts, w, shadow, cx, hyp, h) -> Optional[Dict[str, Any]]:
                 win, wout = float(bw[inside].sum()), float(bw[outliers].sum())
                 score = win - wout - 0.8 * cut * med - 1.2 * bad * med - 5.0 * rms * win - 0.02 * abs(yy + pp - h / 2.0) / pp
                 score -= 0.25 * med * (len(words) - 1)
-                if result is None or score > result["score"]:
-                    result = {"score": score, "good": good, "bad": bad, "rms": rms, "support": win / (win + wout),
+                # The plain reading and the per-group reading are kept apart: a higher-scoring
+                # per-group reading that then fails the checks must not hide a good plain one.
+                if results[ri > 0] is None or score > results[ri > 0]["score"]:
+                    results[ri > 0] = {"score": score, "good": good, "bad": bad, "rms": rms, "support": win / (win + wout),
                               "n": int(inside.sum()), "cells": {c: cells[c] for c in main}, "pitch": pp,
                               "words": len(words), "cut": cut,
                               "cap": float(np.median(shadow[wide][inside, 1])) if shadow is not None else 1.0, "curve": (qx, qy, mid), "params": par, "cx": cx, "dots": np.stack([bx[inside], by[inside]], 1)}
-    return result
+    return [r for r in (results[False], results[True]) if r is not None]
 
 
 def _convincing(r: Dict[str, Any], ink: bool) -> bool:
@@ -531,18 +565,16 @@ def read_center_line(gray: np.ndarray, deadline: Optional[float] = None, ink: bo
         ref = float(np.median(np.sort(s)[::-1][:24]))
         wts = np.clip(s / max(ref, 1e-6), 0.0, 1.2)
         for hyp in _fit_rows(pts, wts, h, w / 2.0, pitch_ranges.get(id(cand)))[:5]:
-            r = _fit_line(pts, wts, shadow, w / 2.0, hyp, h)
-            # The cap size must suit the pitch (a dot is about half a pitch wide)
-            if r is None:
-                continue
-            r["misfit"] = abs(math.log(r["pitch"] / sigma / 10.5))
-            if not (3.5 <= r["pitch"] / sigma <= 16.0) or not _convincing(r, is_ink):
-                continue
-            r["score"] *= 1.0 - 0.3 * min(1.0, r["misfit"])
-            if best is None or r["score"] > best["score"]:
-                r["kind"] = "ink" if is_ink else "embossed"
-                r["scale"] = scale
-                best = r
+            for r in _fit_line(pts, wts, shadow, w / 2.0, hyp, h):
+                # The cap size must suit the pitch (a dot is about half a pitch wide)
+                r["misfit"] = abs(math.log(r["pitch"] / sigma / 10.5))
+                if not (3.5 <= r["pitch"] / sigma <= 16.0) or not _convincing(r, is_ink):
+                    continue
+                r["score"] *= 1.0 - 0.3 * min(1.0, r["misfit"])
+                if best is None or r["score"] > best["score"]:
+                    r["kind"] = "ink" if is_ink else "embossed"
+                    r["scale"] = scale
+                    best = r
         if best is not None and not is_ink and best["misfit"] < 0.28 and _excellent(best):
             break
     return best

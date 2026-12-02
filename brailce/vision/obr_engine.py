@@ -1742,6 +1742,17 @@ class OBREngine:
 
     ink_first: bool = True
 
+    @staticmethod
+    def _is_ink_page(image: np.ndarray) -> bool:
+        """Solid black dots on the page (see grid_reader.is_ink_page)?"""
+        try:
+            from brailce.vision.grid_reader import is_ink_page
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+            return is_ink_page(gray)
+        except Exception as exc:
+            logger.debug("ink page check failed: %s", exc)
+            return False
+
     def _scan_grid(self, image: np.ndarray, ink: bool = False) -> Optional[Dict[str, Any]]:
         """Decode the aimed line with the lattice reader (grid_reader.py), or None."""
         if cv2 is None or image is None or getattr(image, "size", 0) == 0:
@@ -1841,13 +1852,21 @@ class OBREngine:
         Set BRAILCE_GRID_READER=0 to disable it.
         """
         if self._use_grid(strategies):
+            # Solid black dots (swell paper): read them with the ink reader FIRST. The
+            # embossed reader finds nothing on such a page but used up the scan's time
+            # limit on the Pi, so the ink reader never ran ("No braille detected").
+            ink_page = self._is_ink_page(image)
+            if ink_page:
+                grid = self._scan_grid(image, ink=True)
+                if grid is not None:
+                    return grid
             grid = self._scan_grid(image)
             if grid is not None:
                 return grid
             # Printed / swell-paper Braille (solid black dots): the older detectors misread
             # these large touching dots ("first event" -> "CAA"), so the ink lattice reader
             # goes before them. It answers only on a convincing lattice fit.
-            if self.ink_first:
+            if self.ink_first and not ink_page:
                 grid = self._scan_grid(image, ink=True)
                 if grid is not None:
                     return grid
