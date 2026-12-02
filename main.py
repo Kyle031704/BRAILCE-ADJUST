@@ -48,6 +48,13 @@ if sys.platform != "win32":
                 os.execv(venv_python, [venv_python] + sys.argv)
             break
 
+# Hang watchdog (tools/setup_watchdog.sh): give the app time to load before systemd expects pings
+try:
+    from brailce.core.watchdog import startup_grace
+    startup_grace()
+except Exception:
+    pass
+
 # Ensure UTF-8 output on Windows consoles to prevent charmap encoding errors
 if sys.platform == "win32":
     try:

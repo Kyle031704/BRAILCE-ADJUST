@@ -187,8 +187,10 @@ class SpeechService(SpeechEngine):
         self._engine.set_rate(rate)
 
     def set_volume(self, volume: int) -> None:
+        # The volume is applied to the sound itself (speaker_master), for the cached
+        # recordings and live speech alike; the engine's own amplitude stays as configured
+        # so it is not turned down twice.
         self._volume = volume
-        self._engine.set_volume(volume)
         try:
             clamped = max(0, min(100, int(volume)))
             AudioDeviceCoordinator.set_volume(clamped)

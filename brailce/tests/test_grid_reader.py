@@ -148,3 +148,21 @@ def test_touching_ink_dots_are_separate_dots() -> None:
     (pts, s, _), _ = ink_blob_candidates(_background_diff(page), 240)
     near_r = [(x, y) for x, y in pts if 90 <= x <= 120 and 90 <= y <= 135]
     assert len(near_r) == 4
+
+
+# Labels in separate boxes (number line): each box has its own cell phase
+BOXES = os.path.join(DATA, "real_number_line_boxes.jpg")
+
+
+@pytest.mark.parametrize("cx,cy,text", [
+    (410, 460, "1 2 3"), (950, 420, "1 2 3 4 5"), (1200, 410, "2 3 4"), (1450, 400, "4 5 6"), (1700, 400, "4 5 6"),
+])
+def test_number_line_boxes_are_read(engine, cx, cy, text) -> None:
+    """Swell-paper number line: "#a".."#f", each in its own box, not a whole number of
+    cells apart. One lattice for the whole line read "PA" / "la" or nothing."""
+    page = cv2.imread(BOXES)
+    frame = cv2.warpAffine(page, np.float32([[1, 0, 640 - cx], [0, 1, 360 - cy]]), (1280, 720),
+                           borderMode=cv2.BORDER_REPLICATE)
+    result = engine.scan_frame(frame)
+    assert result["text"] == text
+    assert result["strategy"]["detector"] == "grid"

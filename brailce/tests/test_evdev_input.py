@@ -57,6 +57,7 @@ _CODE_VALUES = {
     "KP1": 79, "KP2": 80, "KP3": 81, "KP0": 82, "KPDOT": 83,
     "F11": 87, "F12": 88, "KPENTER": 96, "RIGHTCTRL": 97, "KPSLASH": 98,
     "RIGHTALT": 100, "DELETE": 111,
+    "VOLUMEDOWN": 114, "VOLUMEUP": 115, "FN": 464,
 }
 BTN_MOUSE_CODES = [272, 273]  # BTN_LEFT / BTN_RIGHT (>= 256 window -> a mouse)
 
@@ -496,3 +497,46 @@ class TestNoDevicePresentDoesNotCrash:
             dev.stop()
         dev._thread.join(timeout=2.0)
         assert not dev._thread.is_alive()
+
+
+# ---------------------------------------------------------------------------
+# Volume: Fn held + "+" / "-", and media volume keys
+# ---------------------------------------------------------------------------
+
+class TestFnVolume:
+    def _types(self, collector):
+        return [e.event_type for e in collector]
+
+    @pytest.mark.parametrize("key,expected", [
+        ("KEY_EQUAL", EventType.VOLUME_UP), ("KEY_KPPLUS", EventType.VOLUME_UP),
+        ("KEY_MINUS", EventType.VOLUME_DOWN), ("KEY_KPMINUS", EventType.VOLUME_DOWN),
+    ])
+    def test_fn_plus_minus_change_volume(self, dev, collector, fake_evdev, key, expected) -> None:
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))
+        dev._process_evdev_event(_press(getattr(FAKE_ECODES, key)))
+        assert self._types(collector) == [expected]
+
+    def test_without_fn_minus_is_a_character(self, dev, collector, fake_evdev) -> None:
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN, value=0))
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_MINUS))
+        assert EventType.VOLUME_DOWN not in self._types(collector)
+
+    def test_lost_fn_release_expires(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        clock = [100.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))  # key-up never arrives
+        clock[0] += 1.0
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
+        clock[0] += 1.0
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
+        clock[0] += 30.0
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPMINUS))
+        assert self._types(collector)[:2] == [EventType.VOLUME_UP, EventType.VOLUME_UP]
+        assert EventType.VOLUME_DOWN not in self._types(collector)
+
+    @pytest.mark.parametrize("key,expected", [("KEY_VOLUMEUP", EventType.VOLUME_UP),
+                                              ("KEY_VOLUMEDOWN", EventType.VOLUME_DOWN)])
+    def test_media_volume_keys(self, dev, collector, fake_evdev, key, expected) -> None:
+        dev._process_evdev_event(_press(getattr(FAKE_ECODES, key)))
+        assert self._types(collector) == [expected]

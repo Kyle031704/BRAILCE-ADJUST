@@ -429,6 +429,18 @@ class ScannerMode(BaseMode):
             cap = is_letter and (word_caps or pending > 0 or bool(c.get("capitalized")))
             flags.append(cap)
             pending = 0
+        # Legend / map key: a lone letter before a capitalised word that starts with the
+        # same letter ("k Kanluran", "h Hilaga") is that word's key, written as a capital.
+        words: Dict[Any, List[int]] = {}
+        for i, c in enumerate(cells):
+            if c.get("kind") != "indicator" and str(c.get("char", "")).isalpha():
+                words.setdefault((c.get("line_index", 0), c.get("word_index", 0)), []).append(i)
+        order = list(words)
+        for a, b in zip(order[:-1], order[1:]):
+            one, nxt = words[a], words[b]
+            if (a[0] == b[0] and len(one) == 1 and len(nxt) >= 2 and flags[nxt[0]]
+                    and str(cells[one[0]]["char"]).lower() == str(cells[nxt[0]]["char"]).lower()):
+                flags[one[0]] = True
         return flags
 
     @classmethod

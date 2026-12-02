@@ -124,6 +124,11 @@ class AudioDeviceCoordinator:
             pct = max(0, min(100, int(volume)))
         except (TypeError, ValueError):
             return
+        try:  # the I2S amp has no mixer: the volume is applied to the sound itself
+            from brailce.speech.speaker_master import SpeakerMaster
+            SpeakerMaster.set_level(pct)
+        except Exception:
+            pass
         try:
             def _fire_amixer() -> None:
                 try:
@@ -243,9 +248,19 @@ class AudioDeviceCoordinator:
         if sys.platform != "win32":
             usb_dev = _find_usb_audio_device()
             if usb_dev:
-                with cls._lock:
-                    if cls._run_aplay(["aplay", "-D", usb_dev, "-q", wav_path], owner, timeout):
-                        return True
+                from brailce.speech.speaker_master import SpeakerMaster
+                usb_path = SpeakerMaster.mastered_path(wav_path, boost=False)
+                try:
+                    with cls._lock:
+                        if cls._run_aplay(["aplay", "-D", usb_dev, "-q", usb_path], owner, timeout):
+                            return True
+                finally:
+                    if usb_path != wav_path and os.path.abspath(wav_path).startswith(
+                            os.path.abspath(tempfile.gettempdir())):
+                        try:
+                            os.remove(usb_path)
+                        except OSError:
+                            pass
                 logger.debug("USB audio playback failed; using the built-in speaker.")
 
         # Optional loudness mastering (speech.loudness_boost_db > 0): play a mastered

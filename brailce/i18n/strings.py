@@ -37,6 +37,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "en": "[FIL] Wikang Filipino",
         "fil": "[FIL] Wikang Filipino",
     },
+    "VOLUME_STATUS": {
+        "en": "Volume {vol}%",
+        "fil": "Lakas ng tunog {vol}%",
+    },
     "VOLUME_ANNOUNCE": {
         "en": "Volume {vol} percent",
         "fil": "Lakas ng tunog {vol} porsyento",

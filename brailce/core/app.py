@@ -22,7 +22,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from brailce.config.loader import ConfigLoader
 from brailce.core.events import AppMode, EventType, InputEvent
@@ -146,6 +146,10 @@ class BrailceApp:
         else:
             self.speech = None
             logger.info("Speech is disabled in configuration.")
+        try:
+            self._restore_volume()
+        except Exception:
+            logger.debug("Volume restore failed.", exc_info=True)
 
         # ---- Sound Effects ----
         from brailce.audio.sound_effects import SoundEffectsEngine
@@ -312,6 +316,13 @@ class BrailceApp:
 
         try:
             self.input_device.start()
+            try:
+                from brailce.core.watchdog import HangWatchdog
+                if self.config.get("system", "hang_watchdog", default=True):
+                    self._watchdog = HangWatchdog(self)
+                    self._watchdog.start()
+            except Exception:
+                logger.exception("Hang watchdog could not start.")
 
             # Keep main thread alive while input runs in background
             while self.state.is_running:
@@ -377,7 +388,20 @@ class BrailceApp:
 
     # ---- Event Handling ----
 
+    busy_since: Optional[float] = None
+    busy_event: Any = None
+    watchdog_paused: bool = False
+
     def _on_input_event(self, event: InputEvent) -> None:
+        """Route one key event, timing it for the hang watchdog (brailce/core/watchdog.py)."""
+        self.busy_event = getattr(event, "event_type", event)
+        self.busy_since = time.monotonic()
+        try:
+            self._route_input_event(event)
+        finally:
+            self.busy_since = None
+
+    def _route_input_event(self, event: InputEvent) -> None:
         """
         Central event router.
 
@@ -457,26 +481,8 @@ class BrailceApp:
                 self.toggle_language()
                 return
 
-            if event.event_type == EventType.VOLUME_UP:
-                new_vol = self.state.increase_volume()
-                from brailce.i18n.strings import get_string
-                msg = get_string("VOLUME_ANNOUNCE", self.state.language, vol=new_vol)
-                if self.display:
-                    self.display.show_status(msg)
-                if self.speech:
-                    self.speech.set_volume(new_vol)
-                    self.speech.speak_text(msg, interrupt=True)
-                return
-
-            if event.event_type == EventType.VOLUME_DOWN:
-                new_vol = self.state.decrease_volume()
-                from brailce.i18n.strings import get_string
-                msg = get_string("VOLUME_ANNOUNCE", self.state.language, vol=new_vol)
-                if self.display:
-                    self.display.show_status(msg)
-                if self.speech:
-                    self.speech.set_volume(new_vol)
-                    self.speech.speak_text(msg, interrupt=True)
+            if event.event_type in (EventType.VOLUME_UP, EventType.VOLUME_DOWN):
+                self.change_volume(up=event.event_type == EventType.VOLUME_UP)
                 return
 
             # ---- Mode-specific events ----
@@ -484,6 +490,48 @@ class BrailceApp:
                 self._active_mode.handle_event(event)
         except Exception as exc:
             logger.error("Error handling input event %s: %s", event, exc, exc_info=True)
+
+    # ---- Volume (Fn + "+" / Fn + "-") ----
+
+    VOLUME_FILE = os.path.expanduser("~/.brailce_volume")
+
+    def change_volume(self, up: bool) -> int:
+        """One volume step up or down: applied to the sound, shown on screen, spoken,
+        and remembered across restarts."""
+        from brailce.speech.speaker_master import MIN_LEVEL
+        from brailce.i18n.strings import get_string
+
+        new_vol = self.state.increase_volume() if up else self.state.decrease_volume()
+        if new_vol < MIN_LEVEL:
+            new_vol = self.state.volume = MIN_LEVEL
+        if self.speech:
+            self.speech.set_volume(new_vol)
+        if self.display:
+            bar = "#" * (new_vol // 10) + "-" * (10 - new_vol // 10)
+            self.display.show_status(f"{get_string('VOLUME_STATUS', self.state.language, vol=new_vol)}  [{bar}]")
+        if self.speech:
+            self.speech.speak_text(get_string("VOLUME_ANNOUNCE", self.state.language, vol=new_vol), interrupt=True)
+        try:
+            with open(self.VOLUME_FILE, "w", encoding="utf-8") as f:
+                f.write(str(new_vol))
+        except OSError as exc:
+            logger.debug("Could not save volume: %s", exc)
+        logger.info("Volume set to %d", new_vol)
+        return new_vol
+
+    def _restore_volume(self) -> None:
+        """Volume chosen before the last restart (default: the device's normal sound)."""
+        from brailce.speech.speaker_master import DEFAULT_LEVEL, MIN_LEVEL
+        level = DEFAULT_LEVEL
+        try:
+            with open(self.VOLUME_FILE, encoding="utf-8") as f:
+                level = int(f.read().strip())
+        except (OSError, ValueError):
+            pass
+        level = max(MIN_LEVEL, min(100, level // 10 * 10))
+        self.state.volume = level
+        if self.speech:
+            self.speech.set_volume(level)
 
     def toggle_language(self) -> str:
         """Toggle between English ('en') and Filipino ('fil') globally via unified speech queue."""
@@ -655,6 +703,7 @@ class BrailceApp:
         Repeated SHUTDOWN_PRESSED events (extra Ctrl+P presses or a
         second GPIO hold while shutting down) are ignored.
         """
+        self.watchdog_paused = True  # powering off may take longer than the hang limit
         if self._shutdown_requested:
             logger.info(
                 "Shutdown already in progress - ignoring repeated SHUTDOWN_PRESSED."

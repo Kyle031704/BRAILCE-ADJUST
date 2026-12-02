@@ -180,6 +180,8 @@ class EvdevInputDevice(KeyboardInputDevice):
         "ESC": "esc",
         "TAB": "tab",
         "F1": "f1", "F2": "f2", "F3": "f3", "F11": "f11", "F12": "f12",
+        # Media volume keys (what many keypads send for Fn + "+" / Fn + "-" themselves)
+        "VOLUMEUP": "f12", "VOLUMEDOWN": "f11",
         "GRAVE": "`",
         "DELETE": "delete",
         "POWER": "power",
@@ -197,7 +199,14 @@ class EvdevInputDevice(KeyboardInputDevice):
         "LEFTCTRL": "ctrl", "RIGHTCTRL": "ctrl",
         "LEFTSHIFT": "shift", "RIGHTSHIFT": "shift",
         "LEFTALT": "alt", "RIGHTALT": "alt",
+        "FN": "fn",
     }
+
+    # Fn held + one of these keys -> volume (F12 = up, F11 = down)
+    FN_VOLUME: Dict[str, str] = {"=": "f12", "+": "f12", "-": "f11", "_": "f11"}
+    # The keypad can lose a key-up: Fn counts as held for at most this long after its
+    # last press / repeat / Fn combo, so a lost release cannot turn "-" into volume forever.
+    FN_HOLD_S = 4.0
 
     # Shift + key -> shifted symbol (unsupported ones are ignored by dispatch)
     SHIFT_SYMBOLS: Dict[str, str] = {
@@ -219,6 +228,7 @@ class EvdevInputDevice(KeyboardInputDevice):
                                 else max(0.0, float(repeat_guard_s)))
         self._last_press: Dict[str, float] = {}
         self._modifiers: Set[str] = set()
+        self._fn_time: float = 0.0
         self._held_keys: Set[str] = set()
         self._last_space_time: float = 0.0
         self._last_enter_time: float = 0.0
@@ -341,11 +351,18 @@ class EvdevInputDevice(KeyboardInputDevice):
             if modifier is not None:
                 if event.value:  # press or auto-repeat keeps the modifier held
                     self._modifiers.add(modifier)
+                    if modifier == "fn":
+                        self._fn_time = time.time()
                 else:
                     self._modifiers.discard(modifier)
                 return
 
             name = self._key_table.get(event.code)
+            if name is None and event.value == 1:
+                # Logged so an unknown key (e.g. what this keypad's Fn sends) can be found
+                # in the journal: journalctl -u brailce.service | grep "unmapped key"
+                key_name = getattr(evdev_module.ecodes, "KEY", {}).get(event.code, event.code)
+                logger.info("evdev: unmapped key %s (code %d)", key_name, event.code)
             if event.value == 0:
                 if name is not None:
                     self._held_keys.discard(name)
@@ -368,6 +385,16 @@ class EvdevInputDevice(KeyboardInputDevice):
             if last is not None and 0.0 <= now - last < self._repeat_guard_s:
                 logger.debug("evdev: ignored bounce of %r (%.0f ms)", name, (now - last) * 1000)
                 return
+            if "fn" in self._modifiers and now - self._fn_time > self.FN_HOLD_S:
+                self._modifiers.discard("fn")  # its key-up was lost
+            if "fn" in self._modifiers:
+                if "shift" in self._modifiers:
+                    name = self.SHIFT_SYMBOLS.get(name, name)
+                vol = self.FN_VOLUME.get(name)
+                if vol is not None:
+                    self._fn_time = now
+                    self._dispatch_key_name(vol)
+                return  # other Fn combos are not used
             # Space + Enter combo on standalone USB keypad -> Change Mode.
             # Decided by press TIMING only (both pressed within 0.30s). The old
             # "still held" check misfired on keypads without 2-key rollover (Custom

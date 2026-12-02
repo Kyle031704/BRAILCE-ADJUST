@@ -130,24 +130,42 @@ def _limiter_gain(x: np.ndarray, sr: int, ceiling: float,
 def master_samples(samples: np.ndarray, sr: int, boost_db: float,
                    ceiling: float = DEFAULT_CEILING, hpf_hz: float = DEFAULT_HPF_HZ,
                    phase_rotation: bool = True, max_reduction_db: float = None,
-                   lookahead_ms: float = None, release_ms: float = None) -> np.ndarray:
+                   lookahead_ms: float = None, release_ms: float = None,
+                   volume_db: float = 0.0) -> np.ndarray:
     """Return int16 samples made louder by boost_db without exceeding ceiling.
+    volume_db is the user's volume setting on top (Fn + "+" / "-"): above 0 it adds
+    gain and lets the limiter squeeze that much more; below 0 it turns the result down.
     The keyword options exist for A/B listening tests; defaults are the tuned values."""
     s = np.asarray(samples)
-    if boost_db <= 0 or s.size == 0:
+    if s.size == 0:
         return s.astype(np.int16, copy=False)
+    if volume_db > 0:
+        boost_db = max(0.0, boost_db) + volume_db
+        # the top levels may also use the last ~1 dB of headroom below full scale
+        ceiling = min(31500.0, ceiling * 10.0 ** (min(volume_db, 9.0) / 9.0 / 20.0))
+    if boost_db <= 0:
+        out = s.astype(np.float64)
+    else:
+        out = _boost(s, sr, boost_db, ceiling, hpf_hz, phase_rotation,
+                     (MAX_REDUCTION_DB if max_reduction_db is None else max_reduction_db) + max(0.0, volume_db),
+                     lookahead_ms, release_ms)
+    if volume_db < 0:
+        out = out * 10.0 ** (volume_db / 20.0)
+    return np.clip(np.round(out), -32767, 32767).astype(np.int16)
+
+
+def _boost(s, sr, boost_db, ceiling, hpf_hz, phase_rotation, cap, lookahead_ms, release_ms) -> np.ndarray:
     x = s.astype(np.float64)
     x = _highpass(x, sr, hpf_hz)
     if phase_rotation:
         x = _phase_rotate(x, sr)
-    cap = MAX_REDUCTION_DB if max_reduction_db is None else max_reduction_db
     peak = float(np.abs(x).max())
     if peak > 1.0 and cap is not None and cap >= 0:
         allowed = 20.0 * math.log10(ceiling / peak) + cap
         boost_db = min(boost_db, max(0.0, allowed))
     x *= 10.0 ** (boost_db / 20.0)
     x *= _limiter_gain(x, sr, ceiling, lookahead_ms, release_ms)
-    return np.clip(np.round(x), -ceiling, ceiling).astype(np.int16)
+    return np.clip(x, -ceiling, ceiling)
 
 
 def read_wav(path: str) -> Tuple[np.ndarray, int, int]:
@@ -174,9 +192,23 @@ def write_wav(path: str, samples: np.ndarray, sr: int) -> None:
 
 
 def master_file(src: str, dst: str, boost_db: float,
-                ceiling: float = DEFAULT_CEILING, hpf_hz: float = DEFAULT_HPF_HZ) -> None:
+                ceiling: float = DEFAULT_CEILING, hpf_hz: float = DEFAULT_HPF_HZ,
+                volume_db: float = 0.0) -> None:
     data, sr, _ = read_wav(src)
-    write_wav(dst, master_samples(data, sr, boost_db, ceiling, hpf_hz), sr)
+    write_wav(dst, master_samples(data, sr, boost_db, ceiling, hpf_hz, volume_db=volume_db), sr)
+
+
+# User volume (Fn + "+" / "-"), 10..100 in steps of 10. DEFAULT_LEVEL is the sound the
+# device always had; every step is VOLUME_STEP_DB louder or softer. Never fully silent:
+# a blind user must still hear the device to turn it back up.
+DEFAULT_LEVEL = 70
+MIN_LEVEL = 10
+VOLUME_STEP_DB = 3.0
+
+
+def level_to_db(level: int) -> float:
+    level = max(MIN_LEVEL, min(100, int(level)))
+    return (level - DEFAULT_LEVEL) / 10.0 * VOLUME_STEP_DB
 
 
 class SpeakerMaster:
@@ -186,6 +218,33 @@ class SpeakerMaster:
     ceiling: float = DEFAULT_CEILING
     hpf_hz: float = DEFAULT_HPF_HZ
     cache_dir: Optional[str] = None
+    volume_db: float = 0.0
+
+    @classmethod
+    def set_level(cls, level: int) -> None:
+        """Set the user volume level (10..100). Mastered copies of other levels are removed."""
+        new = level_to_db(level)
+        if new == cls.volume_db:
+            return
+        cls.volume_db = new
+        base = cls.cache_dir or os.path.join(tempfile.gettempdir(), "brailce_loud")
+
+        def _prune() -> None:
+            import glob
+            import shutil
+            keep = cls._dir_for(cls.volume_db, base)
+            for d in glob.glob(base + "_vol*"):
+                if os.path.abspath(d) != os.path.abspath(keep):
+                    shutil.rmtree(d, ignore_errors=True)
+        try:
+            import threading
+            threading.Thread(target=_prune, name="volume-cache-prune", daemon=True).start()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _dir_for(volume_db: float, base: str) -> str:
+        return base if volume_db == 0 else f"{base}_vol{volume_db:+.0f}"
 
     @classmethod
     def configure(cls, boost_db: float = 0.0, ceiling: float = DEFAULT_CEILING,
@@ -209,18 +268,23 @@ class SpeakerMaster:
         return cls.boost_db > 0
 
     @classmethod
-    def mastered_path(cls, src: str) -> str:
-        """Path of the mastered copy of src (created on first use). Falls back to src on error."""
-        if not cls.active():
+    def mastered_path(cls, src: str, boost: bool = True) -> str:
+        """Path of the mastered copy of src (created on first use). Falls back to src on error.
+        boost=False (USB headphones / speaker): only the user volume is applied."""
+        boost_db = cls.boost_db if boost else 0.0
+        vol = cls.volume_db
+        if boost_db <= 0 and vol == 0:
             return src
         try:
             st = os.stat(src)
-            key = f"v3|{os.path.abspath(src)}|{st.st_mtime_ns}|{st.st_size}|{cls.boost_db}|{cls.ceiling}|{cls.hpf_hz}"
+            hpf = cls.hpf_hz if boost else 0.0
+            key = f"v3|{os.path.abspath(src)}|{st.st_mtime_ns}|{st.st_size}|{boost_db}|{cls.ceiling}|{hpf}|{vol}"
             name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".wav"
-            os.makedirs(cls.cache_dir, exist_ok=True)
-            dst = os.path.join(cls.cache_dir, name)
+            folder = cls._dir_for(vol, cls.cache_dir or os.path.join(tempfile.gettempdir(), "brailce_loud"))
+            os.makedirs(folder, exist_ok=True)
+            dst = os.path.join(folder, name)
             if not os.path.isfile(dst):
-                master_file(src, dst, cls.boost_db, cls.ceiling, cls.hpf_hz)
+                master_file(src, dst, boost_db, cls.ceiling, hpf, volume_db=vol)
             return dst
         except Exception as exc:
             logger.debug("Loudness mastering failed for %s: %s", src, exc)

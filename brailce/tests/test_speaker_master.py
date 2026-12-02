@@ -95,3 +95,18 @@ def test_play_wav_file_plays_mastered_copy_and_cleans_temp(tmp_path, monkeypatch
     assert played and played[0] != live.name          # mastered copy was played
     assert not os.path.exists(played[0])              # one-off copy removed afterwards
     os.remove(live.name)
+
+
+def test_volume_levels_are_ordered_and_never_silent() -> None:
+    from brailce.speech.speaker_master import level_to_db, master_samples, DEFAULT_LEVEL
+    sr = 22050
+    t = np.arange(sr) / sr
+    speech_like = (np.sin(2 * np.pi * 300 * t) * (0.2 + 0.8 * (np.sin(2 * np.pi * 3 * t) > 0.9)) * 12000).astype(np.int16)
+    rms = []
+    for level in (10, 40, DEFAULT_LEVEL, 100):
+        y = master_samples(speech_like, sr, 12.0, volume_db=level_to_db(level)).astype(float)
+        rms.append(float(np.sqrt((y ** 2).mean())))
+    assert rms == sorted(rms) and rms[0] > 0
+    assert level_to_db(DEFAULT_LEVEL) == 0.0 and level_to_db(0) == level_to_db(10)
+    # the default level is exactly the old sound
+    assert np.array_equal(master_samples(speech_like, sr, 12.0), master_samples(speech_like, sr, 12.0, volume_db=0.0))
