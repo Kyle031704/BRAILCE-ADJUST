@@ -33,10 +33,14 @@ def test_decoder_capital_flag_is_respected() -> None:
     assert ScannerMode._cased_text([_cell("5", kind="digit"), _cell("?")]) == "5?"
 
 
-def test_lone_key_letter_before_its_word_is_a_capital() -> None:
-    """Map legend "k Kanluran": the key letter is shown as a capital too."""
+def test_stray_letter_before_capitalised_word_is_dropped() -> None:
+    """"k Kanluran" -> "Kanluran": the line starts with the capitalised word."""
     cells = [_cell("K"), _cell("^", 1, kind="indicator"), _cell("K", 1), _cell("A", 1), _cell("N", 1)]
-    assert ScannerMode._cased_text(cells) == "K Kan"
-    # a lone letter before a different or lowercase word stays lowercase
-    assert ScannerMode._cased_text([_cell("A"), _cell("^", 1, kind="indicator"), _cell("B", 1), _cell("O", 1)]) == "a Bo"
-    assert ScannerMode._cased_text([_cell("K"), _cell("K", 1), _cell("A", 1)]) == "k ka"
+    res = ScannerMode._drop_stray_letters({"text": "K KAN", "cells": cells})
+    assert res["text"] == "KAN"
+    assert ScannerMode._cased_text(res["cells"]) == "Kan"
+    # a lone letter before a different or lowercase word is kept
+    keep = [_cell("A"), _cell("^", 1, kind="indicator"), _cell("B", 1), _cell("O", 1)]
+    assert ScannerMode._drop_stray_letters({"text": "A BO", "cells": keep})["text"] == "A BO"
+    keep = [_cell("K"), _cell("K", 1), _cell("A", 1)]
+    assert ScannerMode._drop_stray_letters({"text": "K KA", "cells": keep})["text"] == "K KA"

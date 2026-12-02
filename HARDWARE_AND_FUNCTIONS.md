@@ -218,13 +218,13 @@ Brailce operates across four distinct modes, toggled cyclically using the physic
 * **Internal Process:** Maintains an asynchronous background speech queue (`Queue(maxsize=50)`).
 * **Benefit:** Eliminates audio clipping, stuttering, and dropped syllables during rapid key entry.
 
-#### Function 24: Volume Control (Fn + "+" / Fn + "-")
-* **Trigger:** Hold **Fn** and press **+** (louder) or **-** (softer). Media Volume Up / Down keys and F12 / F11 do the same.
+#### Function 24: Volume Control
+* **Trigger:** Hold **Space** and press **+** (louder) or **-** (softer), as many times as needed. Media volume keys and F12 / F11 also work. (Fn is the keypad's number key, so it is not used for volume.)
 * **Internal Process:** The MAX98357A amp has no volume control, so the level (10-100 %, steps of 10) is applied to the sound itself (`speaker_master.py`): 70 % is the normal sound, each step is 3 dB. Above 70 % the limiter keeps peaks below clipping, so the top steps get only a little louder; for a much louder speaker, raise the amp's GAIN pin (100 kOhm to GND = 15 dB). Never fully silent (minimum 10 %). The level is remembered across restarts (`~/.brailce_volume`).
 * **Output:** The status line shows e.g. *"Lakas ng tunog 80%  [########--]"* and the level is spoken.
 
-#### Function 24b: Hang Watchdog (auto restart)
-* **Internal Process:** A key press that has not finished after 10 s, or a stopped keypad reader, makes Brailce save a report (`~/.brailce_last_hang`, with CPU temperature and every thread's stack) and restart (`brailce/core/watchdog.py`, systemd `Restart=always`). `sudo bash tools/setup_watchdog.sh` (once) also adds the systemd watchdog (frozen program) and the Pi hardware watchdog (whole Pi frozen, e.g. overheating -> reboot). CPU temperature above 80 C is logged every minute.
+#### Function 24b: Freeze Watchdog (auto restart)
+* **Internal Process:** `sudo bash tools/setup_watchdog.sh` (once) turns on two watchdogs. When the Brailce program freezes (no screen, no sound, keys do nothing), systemd restarts it after 10 s. When the whole Pi freezes (e.g. overheating or low voltage), the Pi hardware watchdog reboots it after 10 s. The app also restarts itself when a key press is stuck for 10 s, saving a report to `/root/.brailce_last_hang` (`brailce/core/watchdog.py`). CPU temperature and under-voltage flags go to `/root/.brailce_health.log` every minute.
 
 #### Function 25: Pre-Flight System Diagnostics (`run_all_checks`)
 * **Trigger:** System initialization on boot.

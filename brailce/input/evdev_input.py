@@ -159,6 +159,10 @@ class EvdevInputDevice(KeyboardInputDevice):
     SOURCE_NAME = "evdev"
     RESCAN_SECONDS = 5.0  # hotplug re-enumeration when no keyboard found
     COMBO_WINDOW_S = 0.30  # Space + Enter pressed within this window -> Change Mode
+    # Space held + "+" / "-" -> volume up / down (F12 / F11). The keypad can lose a key-up,
+    # so Space counts as held only this long after its press or the last volume press.
+    SPACE_VOLUME: Dict[str, str] = {"+": "f12", "=": "f12", "-": "f11", "_": "f11"}
+    SPACE_HOLD_S = 3.0
     SELECT_TIMEOUT = 1.0  # keep the loop responsive to stop()
     # A second press of the SAME key this soon after the first is switch bounce from the
     # keypad ("h" coming out as "hh" / "hhh"), not a real press. A child re-pressing the
@@ -199,14 +203,7 @@ class EvdevInputDevice(KeyboardInputDevice):
         "LEFTCTRL": "ctrl", "RIGHTCTRL": "ctrl",
         "LEFTSHIFT": "shift", "RIGHTSHIFT": "shift",
         "LEFTALT": "alt", "RIGHTALT": "alt",
-        "FN": "fn",
     }
-
-    # Fn held + one of these keys -> volume (F12 = up, F11 = down)
-    FN_VOLUME: Dict[str, str] = {"=": "f12", "+": "f12", "-": "f11", "_": "f11"}
-    # The keypad can lose a key-up: Fn counts as held for at most this long after its
-    # last press / repeat / Fn combo, so a lost release cannot turn "-" into volume forever.
-    FN_HOLD_S = 4.0
 
     # Shift + key -> shifted symbol (unsupported ones are ignored by dispatch)
     SHIFT_SYMBOLS: Dict[str, str] = {
@@ -228,7 +225,6 @@ class EvdevInputDevice(KeyboardInputDevice):
                                 else max(0.0, float(repeat_guard_s)))
         self._last_press: Dict[str, float] = {}
         self._modifiers: Set[str] = set()
-        self._fn_time: float = 0.0
         self._held_keys: Set[str] = set()
         self._last_space_time: float = 0.0
         self._last_enter_time: float = 0.0
@@ -351,8 +347,6 @@ class EvdevInputDevice(KeyboardInputDevice):
             if modifier is not None:
                 if event.value:  # press or auto-repeat keeps the modifier held
                     self._modifiers.add(modifier)
-                    if modifier == "fn":
-                        self._fn_time = time.time()
                 else:
                     self._modifiers.discard(modifier)
                 return
@@ -385,16 +379,6 @@ class EvdevInputDevice(KeyboardInputDevice):
             if last is not None and 0.0 <= now - last < self._repeat_guard_s:
                 logger.debug("evdev: ignored bounce of %r (%.0f ms)", name, (now - last) * 1000)
                 return
-            if "fn" in self._modifiers and now - self._fn_time > self.FN_HOLD_S:
-                self._modifiers.discard("fn")  # its key-up was lost
-            if "fn" in self._modifiers:
-                if "shift" in self._modifiers:
-                    name = self.SHIFT_SYMBOLS.get(name, name)
-                vol = self.FN_VOLUME.get(name)
-                if vol is not None:
-                    self._fn_time = now
-                    self._dispatch_key_name(vol)
-                return  # other Fn combos are not used
             # Space + Enter combo on standalone USB keypad -> Change Mode.
             # Decided by press TIMING only (both pressed within 0.30s). The old
             # "still held" check misfired on keypads without 2-key rollover (Custom
@@ -419,6 +403,12 @@ class EvdevInputDevice(KeyboardInputDevice):
             self._held_keys.add(name)
             if "shift" in self._modifiers and len(name) == 1 and not name.isalpha():
                 name = self.SHIFT_SYMBOLS.get(name, name)
+            # Volume: hold Space and press "+" (louder) or "-" (softer), as often as needed.
+            if name in self.SPACE_VOLUME and "space" in self._held_keys \
+                    and now - self._last_space_time < self.SPACE_HOLD_S:
+                self._last_space_time = now  # Space still counts as held for the next press
+                self._dispatch_key_name(self.SPACE_VOLUME[name])
+                return
             self._dispatch_key_name(name)
         except Exception as exc:
             logger.error("evdev event handling error: %s", exc, exc_info=True)

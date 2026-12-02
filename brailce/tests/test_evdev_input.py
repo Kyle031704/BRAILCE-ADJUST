@@ -503,40 +503,46 @@ class TestNoDevicePresentDoesNotCrash:
 # Volume: Fn held + "+" / "-", and media volume keys
 # ---------------------------------------------------------------------------
 
-class TestFnVolume:
+class TestVolumeKeys:
     def _types(self, collector):
         return [e.event_type for e in collector]
 
-    @pytest.mark.parametrize("key,expected", [
-        ("KEY_EQUAL", EventType.VOLUME_UP), ("KEY_KPPLUS", EventType.VOLUME_UP),
-        ("KEY_MINUS", EventType.VOLUME_DOWN), ("KEY_KPMINUS", EventType.VOLUME_DOWN),
-    ])
-    def test_fn_plus_minus_change_volume(self, dev, collector, fake_evdev, key, expected) -> None:
+    def test_fn_does_not_block_number_keys(self, dev, collector, fake_evdev) -> None:
+        """Fn is the keypad's number key: keys pressed with it must still type."""
         dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))
-        dev._process_evdev_event(_press(getattr(FAKE_ECODES, key)))
-        assert self._types(collector) == [expected]
-
-    def test_without_fn_minus_is_a_character(self, dev, collector, fake_evdev) -> None:
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN, value=0))
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_MINUS))
-        assert EventType.VOLUME_DOWN not in self._types(collector)
-
-    def test_lost_fn_release_expires(self, dev, collector, fake_evdev, monkeypatch) -> None:
-        clock = [100.0]
-        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_FN))  # key-up never arrives
-        clock[0] += 1.0
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
-        clock[0] += 1.0
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
-        clock[0] += 30.0
-        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPMINUS))
-        assert self._types(collector)[:2] == [EventType.VOLUME_UP, EventType.VOLUME_UP]
-        assert EventType.VOLUME_DOWN not in self._types(collector)
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_5))
+        assert self._types(collector) == [EventType.CHARACTER_PRESSED]
 
     @pytest.mark.parametrize("key,expected", [("KEY_VOLUMEUP", EventType.VOLUME_UP),
                                               ("KEY_VOLUMEDOWN", EventType.VOLUME_DOWN)])
     def test_media_volume_keys(self, dev, collector, fake_evdev, key, expected) -> None:
         dev._process_evdev_event(_press(getattr(FAKE_ECODES, key)))
         assert self._types(collector) == [expected]
+
+    @pytest.mark.parametrize("key,expected", [
+        ("KEY_KPPLUS", EventType.VOLUME_UP), ("KEY_EQUAL", EventType.VOLUME_UP),
+        ("KEY_KPMINUS", EventType.VOLUME_DOWN), ("KEY_MINUS", EventType.VOLUME_DOWN),
+    ])
+    def test_space_held_plus_minus_change_volume(self, dev, collector, fake_evdev, monkeypatch, key, expected) -> None:
+        clock = [100.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_SPACE))
+        for _ in range(3):  # Space stays held, +/- tapped three times
+            clock[0] += 0.8
+            dev._process_evdev_event(_press(getattr(FAKE_ECODES, key)))
+            dev._process_evdev_event(_press(getattr(FAKE_ECODES, key), value=0))
+        assert self._types(collector)[1:] == [expected] * 3
+
+    def test_plus_minus_without_space_type_normally(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        clock = [100.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_SPACE))
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_SPACE, value=0))  # released
+        clock[0] += 0.5
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPMINUS))
+        clock[0] += 0.5
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_SPACE))  # key-up lost this time
+        clock[0] += 10.0
+        dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
+        types_ = self._types(collector)
+        assert EventType.VOLUME_UP not in types_ and EventType.VOLUME_DOWN not in types_

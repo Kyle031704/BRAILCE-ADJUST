@@ -34,6 +34,38 @@ CHECK_SECONDS = 1.0
 HOT_CELSIUS = 80.0
 EXIT_CODE = 75
 HANG_FILE = os.path.expanduser("~/.brailce_last_hang")
+# Written every minute, so after a whole-Pi freeze + reboot the last temperature and
+# power state before the freeze can still be read.
+HEALTH_FILE = os.path.expanduser("~/.brailce_health.log")
+HEALTH_MAX_LINES = 1500  # about a day
+
+
+def throttled() -> Optional[int]:
+    """Raspberry Pi throttle flags (bit 0 under-voltage now, 2 throttled now, 3 soft
+    temperature limit now; bits 16-19 the same 'has happened since boot'), or None."""
+    try:
+        import subprocess
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2).stdout
+        return int(out.strip().split("=")[1], 16)
+    except Exception:
+        return None
+
+
+def describe_throttled(flags: Optional[int]) -> str:
+    if flags is None:
+        return "?"
+    names = []
+    if flags & 0x1:
+        names.append("UNDER-VOLTAGE now")
+    if flags & 0x4:
+        names.append("throttled now")
+    if flags & 0x8:
+        names.append("temperature limit now")
+    if flags & 0x10000:
+        names.append("under-voltage since boot")
+    if flags & 0x80000:
+        names.append("temperature limit since boot")
+    return f"0x{flags:x}" + (f" ({', '.join(names)})" if names else " (ok)")
 
 
 def cpu_temperature() -> Optional[float]:
@@ -131,7 +163,8 @@ class HangWatchdog:
     def _restart(self, problem: str) -> None:
         temp = cpu_temperature()
         report = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} Brailce hang: {problem}; "
-                  f"CPU {temp if temp is not None else '?'} C\n{_thread_dump()}")
+                  f"CPU {temp if temp is not None else '?'} C; power {describe_throttled(throttled())}\n"
+                  f"{_thread_dump()}")
         logger.error("WATCHDOG: %s (CPU %s C) - restarting Brailce.", problem, temp)
         logger.error("WATCHDOG thread dump:%s", report.split("\n", 1)[1] if "\n" in report else "")
         try:
@@ -156,5 +189,21 @@ class HangWatchdog:
             return
         self._last_temp_log = now
         temp = cpu_temperature()
+        flags = throttled()
         if temp is not None and temp >= HOT_CELSIUS:
             logger.warning("CPU temperature high: %.1f C (throttling starts at 80-85 C).", temp)
+        if flags and flags & 0xF:
+            logger.warning("Raspberry Pi power/temperature problem: %s", describe_throttled(flags))
+        try:
+            lines = []
+            if os.path.isfile(HEALTH_FILE):
+                with open(HEALTH_FILE, encoding="utf-8") as f:
+                    lines = f.readlines()[-(HEALTH_MAX_LINES - 1):]
+            lines.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} CPU {temp if temp is not None else '?'} C; "
+                         f"power {describe_throttled(flags)}\n")
+            with open(HEALTH_FILE, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            pass
