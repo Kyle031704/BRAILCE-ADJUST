@@ -37,11 +37,6 @@ LETTERS = {
 }
 RATIOS = np.arange(2.15, 3.01, 0.05)  # cell pitch / dot pitch
 SIGNS = {"001111", "000001"}  # number sign, capital sign
-_VALID_CODE = np.array([("".join("1" if c >> i & 1 else "0" for i in range(6)) in LETTERS | SIGNS)
-                        for c in range(64)])
-INK_PAGE_DARKNESS = 75.0
-QUICK_RMS = 0.06
-MIN_INLIERS = 0.35
 
 
 def _peaks(resp: np.ndarray, thr: float, radius: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -142,49 +137,18 @@ def ink_blob_candidates(diff: np.ndarray, h: int) -> Tuple[Cands, float]:
     ys, xs = np.nonzero((dt >= top) & (dt >= 0.65 * r) & (dt <= 1.6 * r))
     if len(xs) < 5:
         return empty, 2.0
-    # Merge plateau pixels of one dot (a flat top gives several equal maxima): touching
-    # maxima are one peak. A long ridge of maxima is the middle of a drawn line (box
-    # border, number line), not a dot; thousands of ridge pixels also made this slow.
-    peak = ((dt >= top) & (dt >= 0.65 * r) & (dt <= 1.6 * r)).astype(np.uint8)
-    pn, _, pstats, pcent = cv2.connectedComponentsWithStats(peak, connectivity=8)
-    cand = [(float(pcent[i][0]), float(pcent[i][1])) for i in range(1, pn)
-            if max(int(pstats[i][2]), int(pstats[i][3])) <= 2.0 * r + 2]
-    if len(cand) < 5:
-        return empty, 2.0
-    q = np.round(np.array(cand)).astype(int)
-    q = q[np.argsort(-dt[q[:, 1], q[:, 0]], kind="stable")]
-    alive = np.ones(len(q), bool)
-    for i in range(len(q)):  # strongest first; drop weaker peaks of the same dot
-        if alive[i]:
-            near = ((q[i + 1:, 0] - q[i, 0]) ** 2 + (q[i + 1:, 1] - q[i, 1]) ** 2) <= (1.2 * r) ** 2
-            alive[i + 1:] &= ~near
-    p = q[alive].astype(np.float64)
+    # Merge plateau pixels of one dot (a flat top gives several equal maxima)
+    pts: List[List[float]] = []
+    for x, y in sorted(zip(xs.tolist(), ys.tolist()), key=lambda q: -dt[q[1], q[0]]):
+        if all((x - q[0]) ** 2 + (y - q[1]) ** 2 > (1.2 * r) ** 2 for q in pts):
+            pts.append([float(x), float(y)])
+    p = np.array(pts, dtype=np.float64)
     if len(p) < 5:
         return empty, 2.0
     s = np.array([float(-m[int(y), int(x)]) * float(dt[int(y), int(x)]) for x, y in p])
     # Keep the dots nearest the aimed line when the page is crowded
     order = np.argsort(np.abs(p[:, 1] - h / 2.0))[:4 * MAX_CANDIDATES]
     return (p[order], s[order], None), max(1.0, 4.0 * r / 10.5)
-
-
-def is_ink_page(gray: np.ndarray) -> bool:
-    """
-    Solid black dots (printed / swell-paper Braille) rather than embossed ones?
-    Black dots are far darker than the page (about -90 of 128); the shadow of an embossed
-    dot or a pencil mark is not (-40 to -65). Takes about 0.1 s, so the scanner can start
-    with the right reader instead of spending its time limit on the wrong one.
-    """
-    if cv2 is None or gray is None or min(gray.shape[:2]) < 120:
-        return False
-    scale = min(1.0, 640.0 / max(gray.shape[:2]))
-    g = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else gray
-    diff = _background_diff(g)
-    (pts, s, _), _ = ink_blob_candidates(diff, g.shape[0])
-    if len(s) < 8:
-        return False
-    m = cv2.GaussianBlur(diff, (0, 0), 1.0)
-    dark = np.array([-m[int(y), int(x)] for x, y in pts])
-    return float(np.median(dark)) >= INK_PAGE_DARKNESS
 
 
 def _fit_rows(pts: np.ndarray, w: np.ndarray, h: int, cx: float,
@@ -309,98 +273,14 @@ def _refine_curved(x, y, w, cx, par):
     return (sl, lean, pp, yy, x0, pc, pcol), (qx, qy, mid)
 
 
-def _rephase_groups(u, v, w, pp, yy, x0, pc, pcol, read):
-    """
-    Let every group of cells (a word, or a label in its own box on a diagram) find its own
-    cell phase. On a page written line by line all words share one lattice, but labels
-    placed one by one (number line, map legend) are not a whole number of cells apart, so
-    one lattice reads the second box shifted by a column ("#c" -> "la").
-    Groups are split at gaps wider than any gap inside a word.
-    """
-    k, col, row, ex, ey = read
-    t = (v - yy) / pp
-    on_row = (np.abs(t - np.clip(np.round(t), 0, 2)) < 0.30) & (t > -0.8) & (t < 2.8)
-    idx = np.nonzero(on_row)[0]
-    if len(idx) < 2:
-        return None
-    # Quick exit (most pages): the shared lattice already explains the line well
-    err0 = np.hypot(ex[idx], ey[idx])
-    inl0 = err0 < 0.27
-    if inl0.mean() < MIN_INLIERS:
-        return None  # a wrong pitch / lean guess: re-phasing its groups only costs time
-    if inl0.mean() >= 0.9 and float(np.sqrt(np.mean(err0[inl0] ** 2))) < QUICK_RMS:
-        cells0: Dict[int, List[int]] = {}
-        for a, b, c in zip(k[idx][inl0], col[idx][inl0], row[idx][inl0]):
-            cells0.setdefault(int(a), [0] * 6)[int(b) * 3 + int(c)] = 1
-        if all("".join(map(str, c)) in LETTERS or "".join(map(str, c)) in SIGNS for c in cells0.values()):
-            return None
-    idx = idx[np.argsort(u[idx])]
-    split = (2.0 * pc - pcol) - 0.35 * pp  # narrowest blank cell between two words
-    groups = [[idx[0]]]
-    for a, b in zip(idx[:-1], idx[1:]):
-        if u[b] - u[a] > split:
-            groups.append([])
-        groups[-1].append(b)
-    if len(groups) < 2:
-        return None
-    k, col, row, ex, ey = (np.array(a, copy=True) for a in (k, col, row, ex, ey))
-    medw = float(np.median(w[idx]))
-    changed = False
-    for g in groups:
-        g = np.array(g)
-        # Every candidate phase at once: each dot as a left or a right column
-        ds = np.array(sorted({0.0} | {float(((u[j] - c * pcol - x0 + 0.5 * pc) % pc) - 0.5 * pc)
-                                      for j in g for c in (0, 1)}, key=abs))
-        ug, vg, wg = u[g][None, :], v[g][None, :], w[g][None, :]
-        org = x0 + ds[:, None]
-        kk = np.floor((ug - org + 0.5 * (pc - pcol)) / pc).astype(int)
-        rem = ug - org - kk * pc
-        cc = (rem > 0.5 * pcol).astype(int)
-        rr = np.broadcast_to(np.clip(np.round((vg - yy) / pp), 0, 2).astype(int), kk.shape)
-        xx = (rem - cc * pcol) / pp
-        yy2 = np.broadcast_to((vg - yy - rr * pp) / pp, kk.shape)
-        err = np.hypot(xx, yy2)
-        ok = err < 0.27
-        sc = (np.clip(1.0 - (err / 0.27) ** 2, 0, None) * wg).sum(1)
-        code = np.where(ok, 1 << (cc * 3 + rr), 0)
-        kidx = kk - kk.min()
-        acc = np.zeros((len(ds), int(kidx.max()) + 1), dtype=np.int64)
-        np.bitwise_or.at(acc, (np.repeat(np.arange(len(ds)), kk.shape[1]), kidx.ravel()), code.ravel())
-        bad = ((acc > 0) & ~_VALID_CODE[acc]).sum(1)
-        sc = sc - bad * medw - 0.05 * medw * np.abs(ds) / pc
-        i = int(np.argmax(sc > sc.max() - 1e-9))  # first (smallest shift) of the best
-        best = (float(sc[i]), float(ds[i]), kk[i], cc[i], np.array(rr[i]), xx[i], np.array(yy2[i]), int(bad[i]))
-        # Only a phase that makes every cell of the group a real cell is trusted; a group
-        # cut by the frame edge stays as it was (and is dropped as dirt later).
-        if best is None or best[7] > 0:
-            continue
-        best = best[:7]
-        # A label placed on its own also sits a little higher or lower than its neighbours:
-        # centre the group on its own dots (at most a third of a dot pitch).
-        _, d, kk, cc, rr, xx, yy2 = best
-        ok = np.hypot(xx, yy2) < 0.27
-        if ok.sum() >= 2:
-            d2 = d + float(np.clip(np.median(xx[ok]), -0.2, 0.2)) * pp
-            dy = float(np.clip(np.median(yy2[ok]), -0.35, 0.35)) * pp
-            r2 = _read_cells(u[g], v[g], pp, yy + dy, x0 + d2, pc, pcol)
-            if (np.hypot(r2[3], r2[4]) < 0.27).sum() >= ok.sum():
-                d, (kk, cc, rr, xx, yy2) = d2, r2
-                if abs(dy) > 0.03 * pp:
-                    changed = True
-        if d != 0.0:
-            changed = True
-        k[g], col[g], row[g], ex[g], ey[g] = kk, cc, rr, xx, yy2
-    return (k, col, row, ex, ey) if changed else None
-
-
-def _fit_line(pts, w, shadow, cx, hyp, h) -> List[Dict[str, Any]]:
+def _fit_line(pts, w, shadow, cx, hyp, h) -> Optional[Dict[str, Any]]:
     _, p, slope, y0 = hyp
     v_all = pts[:, 1] - slope * (pts[:, 0] - cx)
     t = (v_all - y0) / p
     band = (t > -0.8) & (t < 2.8)
     rows = band & (np.abs(t - np.clip(np.round(t), 0, 2)) < 0.30)
     if rows.sum() < 4:
-        return []
+        return None
     x, v, ws = pts[rows, 0], v_all[rows], w[rows]
     best = []
     for lean in np.tan(np.radians(np.arange(-12, 12.1, 4.0))):
@@ -414,7 +294,7 @@ def _fit_line(pts, w, shadow, cx, hyp, h) -> List[Dict[str, Any]]:
         for i, j in enumerate(top):
             best.append((float(sc[i, j]) - 0.15 * abs(RATIOS[i] - 2.5), float(lean), float(pcs[i]), float(anchors[j])))
     best.sort(reverse=True)
-    results: Dict[bool, Optional[Dict[str, Any]]] = {False: None, True: None}
+    result = None
     wide = (t > -2.6) & (t < 4.6)  # a curved line leaves the straight band at its ends
     nx, ny, nw = pts[wide, 0], pts[wide, 1], w[wide]
     bx, by, bw = nx, ny, nw
@@ -458,65 +338,58 @@ def _fit_line(pts, w, shadow, cx, hyp, h) -> List[Dict[str, Any]]:
             dx = bx - mid
             v2 = by - sl * (bx - cx) - qy * dx * dx
             u2 = bx + lean * (v2 - yy - pp) - qx * dx * dx
-            read = _read_cells(u2, v2, pp, yy, x0, pc, pcol)
-            reads = [read]
-            rp = _rephase_groups(u2, v2, bw, pp, yy, x0, pc, pcol, read)
-            if rp is not None:
-                reads.append(rp)
-            for ri, (k, col, row, ex, ey) in enumerate(reads):
-                err = np.hypot(ex, ey)
-                inl = err < 0.27
-                if inl.sum() < 4:
-                    continue
-                med = float(np.median(bw[inl]))
-                solid = bw >= 0.40 * med
-                if shadow is not None:  # a paper speck may look like a cap but casts a shallow shadow
-                    bs = shadow[wide][:, 0]
-                    solid &= bs >= 0.50 * float(np.median(bs[inl]))
-                inl &= solid
-                cells: Dict[int, List[int]] = {}
-                strength: Dict[int, float] = {}
-                for kk, cc, rr, s in zip(k[inl], col[inl], row[inl], bw[inl]):
-                    cells.setdefault(int(kk), [0] * 6)[int(cc) * 3 + int(rr)] = 1
-                    strength[int(kk)] = strength.get(int(kk), 0.0) + float(s)
-                bits = {kk: "".join(map(str, c)) for kk, c in cells.items()}
-                if not bits:
-                    continue
-                # Keep the main run of cells: marks further than 3 blank cells away are dirt
-                main = max(_runs(sorted(bits), 4), key=lambda r: sum(strength[c] for c in r))
-                # Isolated non-letter cells at either end (a speck on the grid) are dirt too
-                words = _runs(main, 1)
-                while len(words) > 1 and not any(bits[c] in LETTERS for c in words[0]):
-                    words.pop(0)
-                while len(words) > 1 and not any(bits[c] in LETTERS for c in words[-1]):
-                    words.pop()
-                main = [c for wd in words for c in wd]
-                inside = inl & np.isin(k, main)
-                outliers = ~inside & (k >= main[0]) & (k <= main[-1]) & solid
-                if inside.sum() < 4:
-                    continue
-                # Rows the fit does not reach belong to neighbouring lines, not to this one
-                t2 = (v2 - yy) / pp
-                outliers &= (t2 > -0.8) & (t2 < 2.8)
-                # Solid unexplained dots right beside the run: the word goes on there, so reading
-                # only this part would silently drop letters ("EPEKTO" -> "EKTO").
-                beside = ((u2 > x0 + (main[0] - 2.3) * pc) & (u2 < x0 + main[0] * pc - 0.4 * pp)) | (
-                    (u2 < x0 + (main[-1] + 3.0) * pc) & (u2 > x0 + main[-1] * pc + pcol + 0.4 * pp))
-                cut = int((beside & ~inside & (bw >= 0.6 * med) & (t2 > -1.3) & (t2 < 3.3)).sum())
-                good = sum(1 for c in main if bits[c] in LETTERS or bits[c] in SIGNS)
-                bad = len(main) - good
-                rms = float(np.sqrt(np.mean(err[inside] ** 2)))
-                win, wout = float(bw[inside].sum()), float(bw[outliers].sum())
-                score = win - wout - 0.8 * cut * med - 1.2 * bad * med - 5.0 * rms * win - 0.02 * abs(yy + pp - h / 2.0) / pp
-                score -= 0.25 * med * (len(words) - 1)
-                # The plain reading and the per-group reading are kept apart: a higher-scoring
-                # per-group reading that then fails the checks must not hide a good plain one.
-                if results[ri > 0] is None or score > results[ri > 0]["score"]:
-                    results[ri > 0] = {"score": score, "good": good, "bad": bad, "rms": rms, "support": win / (win + wout),
-                              "n": int(inside.sum()), "cells": {c: cells[c] for c in main}, "pitch": pp,
-                              "words": len(words), "cut": cut,
-                              "cap": float(np.median(shadow[wide][inside, 1])) if shadow is not None else 1.0, "curve": (qx, qy, mid), "params": par, "cx": cx, "dots": np.stack([bx[inside], by[inside]], 1)}
-    return [r for r in (results[False], results[True]) if r is not None]
+            k, col, row, ex, ey = _read_cells(u2, v2, pp, yy, x0, pc, pcol)
+            err = np.hypot(ex, ey)
+            inl = err < 0.27
+            if inl.sum() < 4:
+                continue
+            med = float(np.median(bw[inl]))
+            solid = bw >= 0.40 * med
+            if shadow is not None:  # a paper speck may look like a cap but casts a shallow shadow
+                bs = shadow[wide][:, 0]
+                solid &= bs >= 0.50 * float(np.median(bs[inl]))
+            inl &= solid
+            cells: Dict[int, List[int]] = {}
+            strength: Dict[int, float] = {}
+            for kk, cc, rr, s in zip(k[inl], col[inl], row[inl], bw[inl]):
+                cells.setdefault(int(kk), [0] * 6)[int(cc) * 3 + int(rr)] = 1
+                strength[int(kk)] = strength.get(int(kk), 0.0) + float(s)
+            bits = {kk: "".join(map(str, c)) for kk, c in cells.items()}
+            if not bits:
+                continue
+            # Keep the main run of cells: marks further than 3 blank cells away are dirt
+            main = max(_runs(sorted(bits), 4), key=lambda r: sum(strength[c] for c in r))
+            # Isolated non-letter cells at either end (a speck on the grid) are dirt too
+            words = _runs(main, 1)
+            while len(words) > 1 and not any(bits[c] in LETTERS for c in words[0]):
+                words.pop(0)
+            while len(words) > 1 and not any(bits[c] in LETTERS for c in words[-1]):
+                words.pop()
+            main = [c for wd in words for c in wd]
+            inside = inl & np.isin(k, main)
+            outliers = ~inside & (k >= main[0]) & (k <= main[-1]) & solid
+            if inside.sum() < 4:
+                continue
+            # Rows the fit does not reach belong to neighbouring lines, not to this one
+            t2 = (v2 - yy) / pp
+            outliers &= (t2 > -0.8) & (t2 < 2.8)
+            # Solid unexplained dots right beside the run: the word goes on there, so reading
+            # only this part would silently drop letters ("EPEKTO" -> "EKTO").
+            beside = ((u2 > x0 + (main[0] - 2.3) * pc) & (u2 < x0 + main[0] * pc - 0.4 * pp)) | (
+                (u2 < x0 + (main[-1] + 3.0) * pc) & (u2 > x0 + main[-1] * pc + pcol + 0.4 * pp))
+            cut = int((beside & ~inside & (bw >= 0.6 * med) & (t2 > -1.3) & (t2 < 3.3)).sum())
+            good = sum(1 for c in main if bits[c] in LETTERS or bits[c] in SIGNS)
+            bad = len(main) - good
+            rms = float(np.sqrt(np.mean(err[inside] ** 2)))
+            win, wout = float(bw[inside].sum()), float(bw[outliers].sum())
+            score = win - wout - 0.8 * cut * med - 1.2 * bad * med - 5.0 * rms * win - 0.02 * abs(yy + pp - h / 2.0) / pp
+            score -= 0.25 * med * (len(words) - 1)
+            if result is None or score > result["score"]:
+                result = {"score": score, "good": good, "bad": bad, "rms": rms, "support": win / (win + wout),
+                          "n": int(inside.sum()), "cells": {c: cells[c] for c in main}, "pitch": pp,
+                          "words": len(words), "cut": cut,
+                          "cap": float(np.median(shadow[wide][inside, 1])) if shadow is not None else 1.0, "curve": (qx, qy, mid), "params": par, "cx": cx, "dots": np.stack([bx[inside], by[inside]], 1)}
+    return result
 
 
 def _convincing(r: Dict[str, Any], ink: bool) -> bool:
@@ -565,16 +438,18 @@ def read_center_line(gray: np.ndarray, deadline: Optional[float] = None, ink: bo
         ref = float(np.median(np.sort(s)[::-1][:24]))
         wts = np.clip(s / max(ref, 1e-6), 0.0, 1.2)
         for hyp in _fit_rows(pts, wts, h, w / 2.0, pitch_ranges.get(id(cand)))[:5]:
-            for r in _fit_line(pts, wts, shadow, w / 2.0, hyp, h):
-                # The cap size must suit the pitch (a dot is about half a pitch wide)
-                r["misfit"] = abs(math.log(r["pitch"] / sigma / 10.5))
-                if not (3.5 <= r["pitch"] / sigma <= 16.0) or not _convincing(r, is_ink):
-                    continue
-                r["score"] *= 1.0 - 0.3 * min(1.0, r["misfit"])
-                if best is None or r["score"] > best["score"]:
-                    r["kind"] = "ink" if is_ink else "embossed"
-                    r["scale"] = scale
-                    best = r
+            r = _fit_line(pts, wts, shadow, w / 2.0, hyp, h)
+            # The cap size must suit the pitch (a dot is about half a pitch wide)
+            if r is None:
+                continue
+            r["misfit"] = abs(math.log(r["pitch"] / sigma / 10.5))
+            if not (3.5 <= r["pitch"] / sigma <= 16.0) or not _convincing(r, is_ink):
+                continue
+            r["score"] *= 1.0 - 0.3 * min(1.0, r["misfit"])
+            if best is None or r["score"] > best["score"]:
+                r["kind"] = "ink" if is_ink else "embossed"
+                r["scale"] = scale
+                best = r
         if best is not None and not is_ink and best["misfit"] < 0.28 and _excellent(best):
             break
     return best
