@@ -41,7 +41,7 @@ class ScannerMode(BaseMode):
     ANNOUNCEMENT_COOLDOWN_S: float = 6.0
 
     # Readout pacing (seconds; overridable in tests)
-    CHAR_PACE_S: float = 0.80
+    CHAR_PACE_S: float = 0.04
     WORD_PAUSE_S: float = 0.35
     LINE_PAUSE_S: float = 0.60
 
@@ -113,14 +113,14 @@ class ScannerMode(BaseMode):
         return True
 
     def _get_char_pace_s(self) -> float:
+        """Pause after each spelled letter. The letter recordings already end in about
+        0.25 s of silence, so the extra pause is short (it used to be 0.2 s in Filipino and
+        0.8 s in English, which made the spelling slow). speech.scanner_char_gap_ms overrides."""
         cfg = getattr(self.app, "config", None)
         if cfg and hasattr(cfg, "get"):
-            if self._lang() == "fil":
-                gap_ms = cfg.get("speech", "filipino_char_gap_ms", default=None)
-            else:
-                gap_ms = cfg.get("speech", "char_gap_ms", default=None)
-            if gap_ms is not None:
-                return float(gap_ms) / 1000.0
+            gap_ms = cfg.get("speech", "scanner_char_gap_ms", default=None)
+            if isinstance(gap_ms, (int, float)):
+                return max(0.0, float(gap_ms) / 1000.0)
         return self.CHAR_PACE_S
 
     def _get_word_pause_s(self) -> float:
