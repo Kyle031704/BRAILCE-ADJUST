@@ -432,6 +432,39 @@ class ScannerMode(BaseMode):
         return flags
 
     @classmethod
+    def _drop_stray_letters(cls, result: Dict[str, Any]) -> Dict[str, Any]:
+        """A lone lowercase letter just before a capitalised word that starts with the same
+        letter ("k Kanluran") is dropped: the line starts with the capitalised word."""
+        cells = list(result.get("cells") or [])
+        if not cells:
+            return result
+        caps = cls._capital_flags(cells)
+        words: Dict[Any, List[int]] = {}
+        for i, c in enumerate(cells):
+            words.setdefault((c.get("line_index", 0), c.get("word_index", 0)), []).append(i)
+        order = list(words)
+        drop: List[int] = []
+        text = str(result.get("text", ""))
+        for a, b in zip(order[:-1], order[1:]):
+            one = [i for i in words[a] if cells[i].get("kind") != "indicator"]
+            nxt = [i for i in words[b] if cells[i].get("kind") != "indicator"]
+            if (a[0] == b[0] and len(one) == 1 and len(nxt) >= 2 and caps[nxt[0]] and not caps[one[0]]
+                    and str(cells[one[0]].get("char", "")).isalpha()
+                    and str(cells[one[0]]["char"]).lower() == str(cells[nxt[0]].get("char", "")).lower()):
+                drop.extend(words[a])
+                letter = re.escape(str(cells[one[0]]["char"]))
+                text = re.sub(rf"(?<!\S){letter} +(?={letter})", "", text, count=1, flags=re.IGNORECASE)
+        if not drop:
+            return result
+        out = dict(result)
+        out["cells"] = [c for i, c in enumerate(cells) if i not in set(drop)]
+        out["text"] = text.strip()
+        if "words" in out:
+            out["words"] = out["text"].split()
+        logger.info("Scanner: dropped a stray letter before a capitalised word -> %r", out["text"])
+        return out
+
+    @classmethod
     def _cased_text(cls, cells: List[Dict[str, Any]]) -> str:
         """Scanned text with real letter case: lowercase, capitals where marked."""
         if not cells:
@@ -590,7 +623,7 @@ class ScannerMode(BaseMode):
             # The engine stops trying more strategies once this passes. It must be well before
             # the watchdog: the step in progress still has to finish, and a line that was
             # already read must be spoken instead of being thrown away as "no Braille".
-            obr.deadline = time.monotonic() + 0.6 * timeout_s
+            obr.deadline = time.monotonic() + 0.8 * timeout_s
         threading.Thread(target=self._scan_worker, args=(scan_id,), daemon=True).start()
         watchdog = threading.Timer(timeout_s, self._on_scan_timeout, args=(scan_id,))
         watchdog.daemon = True
@@ -600,10 +633,10 @@ class ScannerMode(BaseMode):
         cfg = getattr(self.app, "config", None)
         if cfg and hasattr(cfg, "get"):
             try:
-                return max(1.0, float(cfg.get("vision", "scan_timeout_seconds", default=7.0)))
+                return max(1.0, float(cfg.get("vision", "scan_timeout_seconds", default=12.0)))
             except (TypeError, ValueError):
                 pass
-        return 7.0
+        return 12.0
 
     def _claim_scan(self, scan_id: int) -> bool:
         """
@@ -681,7 +714,7 @@ class ScannerMode(BaseMode):
             best_result, best_frame = self._decode_candidates(candidates)
 
             self._scanned_frame = best_frame
-            result = best_result or {"readable": False, "reason": "no_braille"}
+            result = self._drop_stray_letters(best_result or {"readable": False, "reason": "no_braille"})
             self._save_raw_frame(best_frame, result)
 
             # Log Scanner result to terminal on every scan for PuTTY visibility

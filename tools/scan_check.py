@@ -34,7 +34,7 @@ import numpy as np  # noqa: E402
 from brailce.vision.obr_engine import OBREngine  # noqa: E402
 
 OBREngine._save_scan_history = staticmethod(lambda *a, **k: None)
-BUDGET = 0.6 * 7.0  # scanner_mode: obr.deadline = 0.6 * scan_timeout_seconds
+BUDGET = 0.8 * 12.0  # scanner_mode: obr.deadline = 0.8 * scan_timeout_seconds
 
 
 def sh(cmd: str) -> str:

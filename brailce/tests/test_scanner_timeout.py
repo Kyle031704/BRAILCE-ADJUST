@@ -113,8 +113,8 @@ class TestScanTimeout:
             mode._start_scan()
         finally:
             threading.Thread.start = orig_start  # type: ignore[assignment]
-        # well before the 7 s watchdog, so a line already read is spoken, not discarded
-        assert 3.5 <= app.obr.deadline - before <= 5.0
+        # before the watchdog (80% of the limit), so a line already read is spoken, not discarded
+        assert 5.3 <= app.obr.deadline - before <= 5.9
         assert len(threads) == 2  # worker + watchdog
 
     def test_engine_stops_trying_strategies_after_deadline(self) -> None:

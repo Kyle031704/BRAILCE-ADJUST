@@ -206,7 +206,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Say "capital" / "malaking titik" before a letter marked with the capital sign
         "announce_capital_sign": True,
         # Scanner gives up and says "No braille detected" when a scan takes longer than this
-        "scan_timeout_seconds": 7.0,
+        "scan_timeout_seconds": 12.0,
         "test_image_path": "",
     },
 }
