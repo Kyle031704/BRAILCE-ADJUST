@@ -141,9 +141,8 @@ class TestMathMode:
         event = InputEvent(EventType.ENTER_PRESSED)
         math_mode.handle_event(event)
 
-        mock_app.display.show_status.assert_called_with("Math buffer is empty")
-        spoken = mock_app.speech.speak.call_args[0][0]
-        assert "Math buffer is empty" in spoken
+        mock_app.display.show_status.assert_not_called()
+        mock_app.speech.speak.assert_not_called()
 
     def test_solve_underflow_grade1_rejection(self, math_mode: MathMode, mock_app: BrailceApp) -> None:
         mock_app.state.math_buffer = "3 - 5"

@@ -111,7 +111,7 @@ class TestFreeInputMode:
         event = InputEvent(EventType.BACKSPACE_PRESSED)
         free_input_mode.handle_event(event)
 
-        mock_app.display.show_status.assert_called_once_with("Buffer empty")
+        mock_app.display.show_status.assert_not_called()
         mock_app.speech.speak.assert_called_once_with("backspace")
 
     def test_handle_clear(self, free_input_mode: FreeInputMode, mock_app: BrailceApp) -> None:

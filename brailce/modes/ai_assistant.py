@@ -244,9 +244,6 @@ class AIAssistantMode(BaseMode):
     def _handle_backspace(self) -> None:
         """Remove the last character and say which one was removed ("a, deleted" / "Binura ang letrang ey.")."""
         if not self.state.ai_query_buffer:
-            if self.app.display:
-                from brailce.i18n.strings import get_string
-                self.app.display.show_status(get_string("BUFFER_EMPTY", self.state.language))
             return
 
         removed = self.state.ai_query_buffer[-1]

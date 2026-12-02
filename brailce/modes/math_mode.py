@@ -216,19 +216,14 @@ class MathMode(BaseMode):
     def _handle_backspace(self) -> None:
         """Remove the last character and say which one was removed ("plus, deleted" / "Binura ang plus.")."""
         removed = self.state.backspace_math()
-        lang = self.state.language if self.state else "en"
-        from brailce.i18n.strings import get_string
-        if self.app.display:
-            if removed:
-                self.app.display.show_character("Backspace")
-                self.app.display.show_text_buffer(self.state.math_buffer)
-            else:
-                self.app.display.show_status(get_string("BUFFER_EMPTY", lang))
+        if self.app.display and removed:
+            self.app.display.show_character("Backspace")
+            self.app.display.show_text_buffer(self.state.math_buffer)
 
         if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
             self.app.speech.speak_deleted(removed)
         elif self.app.speech and self.app.config.get("speech", "speak_control_events", default=False):
-            self.app.speech.speak(get_string("BUFFER_EMPTY", lang) if not removed else "backspace")
+            self.app.speech.speak("backspace")
 
         logger.info("MathMode: BACKSPACE (removed: %r)", removed)
 
@@ -254,12 +249,6 @@ class MathMode(BaseMode):
         lang = self.state.language
         expr = self.state.get_math_query()
         if not expr:
-            status_msg = "Math buffer is empty" if lang == "en" else get_string("BUFFER_EMPTY", lang)
-            empty_msg = get_string("MATH_EMPTY_BUFFER", lang)
-            if self.app.display:
-                self.app.display.show_status(status_msg)
-            if self.app.speech:
-                self.app.speech.speak(empty_msg)
             return
 
         # Solve deterministically using SafeArithmetic with language context

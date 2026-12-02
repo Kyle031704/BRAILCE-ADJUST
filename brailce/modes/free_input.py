@@ -256,12 +256,9 @@ class FreeInputMode(BaseMode):
         """Remove the last character and say which one was removed ("a, deleted" / "Binura ang letrang ey.")."""
         removed = self.state.backspace()
 
-        if self.app.display:
-            if removed:
-                self.app.display.show_character("Backspace")
-                self.app.display.show_text_buffer(self.state.text_buffer)
-            else:
-                self.app.display.show_status("Buffer empty")
+        if self.app.display and removed:
+            self.app.display.show_character("Backspace")
+            self.app.display.show_text_buffer(self.state.text_buffer)
 
         if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
             self.app.speech.speak_deleted(removed)
