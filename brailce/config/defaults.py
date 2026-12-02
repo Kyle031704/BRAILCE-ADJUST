@@ -205,6 +205,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "use_yolo_secondary": False,
         # Say "capital" / "malaking titik" before a letter marked with the capital sign
         "announce_capital_sign": True,
+        "speak_whole_phrase": True,  # Scanner: after the last word, say the whole line once
         # Scanner gives up and says "No braille detected" when a scan takes longer than this
         "scan_timeout_seconds": 12.0,
         "test_image_path": "",

@@ -116,6 +116,28 @@ class TestSpellThenWord:
         word_calls = [c.args[0] for c in mock_app.speech.speak_word_clean.call_args_list]
         assert word_calls == ["CAT", "DOG"]
 
+    def test_two_words_are_then_said_together_as_a_phrase(
+        self, scanner_mode: ScannerMode, mock_app: BrailceApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """After the last word, the whole line is said once: "sixth event"."""
+        _no_wav_playback(monkeypatch)
+        monkeypatch.setattr(scanner_mode, "_speak_phrase_enabled", lambda: True)
+        scanner_mode.PHRASE_PAUSE_S = 0.01
+        cells = [_cell(c, word_index=0) for c in "SIXTH"] + [_cell(c, word_index=1) for c in "EVENT"]
+        scanner_mode.scanned_text = "sixth event"
+        scanner_mode._readout_worker({"readable": True, "text": "SIXTH EVENT", "cells": cells})
+        assert [c.args[0] for c in mock_app.speech.speak_word_clean.call_args_list] == ["SIXTH", "EVENT"]
+        assert [c.args[0] for c in mock_app.speech.speak_text.call_args_list] == ["sixth event"]
+
+    def test_single_word_is_not_repeated_as_a_phrase(
+        self, scanner_mode: ScannerMode, mock_app: BrailceApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_wav_playback(monkeypatch)
+        monkeypatch.setattr(scanner_mode, "_speak_phrase_enabled", lambda: True)
+        scanner_mode.scanned_text = "tree"
+        scanner_mode._readout_worker({"readable": True, "text": "TREE", "cells": [_cell(c) for c in "TREE"]})
+        mock_app.speech.speak_text.assert_not_called()
+
 
 class TestDigitCoverage:
     """(b) Number-sign digit sequences decode to digits and are spelled."""

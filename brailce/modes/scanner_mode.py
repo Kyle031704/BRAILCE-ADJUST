@@ -861,6 +861,42 @@ class ScannerMode(BaseMode):
         else:
             speech.speak_text(word, interrupt=False)
 
+    PHRASE_PAUSE_S: float = 0.6
+
+    def _speak_whole_phrase(self, result: Dict[str, Any]) -> None:
+        """Say all the scanned words together as one natural phrase and wait for it."""
+        speech = getattr(self.app, "speech", None)
+        phrase = " ".join((self.scanned_text or self._cased_text(result.get("cells") or [])
+                           or str(result.get("text", ""))).split()).lower()
+        if not speech or not phrase or not self._speak_phrase_enabled():
+            return
+        try:
+            engine = getattr(speech, "filipino_engine", None)
+            if self._lang() == "fil" and engine is not None and hasattr(engine, "speak_filipino"):
+                engine.speak_filipino(phrase, max_wait=8.0)  # returns after it has played
+                return
+            speech.speak_text(phrase, interrupt=False)
+            # speak_text only queues: wait for it to start, then until the speaker is free
+            limit = time.monotonic() + 3.0 + 0.6 * len(phrase.split())
+            started = False
+            while time.monotonic() < limit and not self._stop_readout_event.wait(0.1):
+                playing = getattr(AudioDeviceCoordinator, "_active_process", None) is not None
+                started = started or playing
+                if started and not playing:
+                    break
+                if not started and time.monotonic() > limit - 0.6 * len(phrase.split()):
+                    break  # nothing started within 3 s
+        except Exception as exc:
+            logger.debug("Whole-phrase readout failed: %s", exc)
+
+    def _speak_phrase_enabled(self) -> bool:
+        cfg = getattr(self.app, "config", None)
+        if cfg and hasattr(cfg, "get"):
+            val = cfg.get("vision", "speak_whole_phrase", default=True)
+            if isinstance(val, bool):
+                return val
+        return True
+
     def _prefetch_words(self, cells: List[Dict[str, Any]], speech: Any) -> None:
         """Start preparing every scanned word's audio now, while the letters are being
         spelled, so the word is spoken right after its letters (no synthesis wait)."""
@@ -953,6 +989,8 @@ class ScannerMode(BaseMode):
             caps = self._capital_flags(cells)
             cur_word: List[str] = []
             cur_has_unknown = False
+            any_unknown = False
+            words_spoken = 0
             prev_word_idx: Optional[int] = None
             prev_line_idx: Optional[int] = None
 
@@ -967,6 +1005,7 @@ class ScannerMode(BaseMode):
                     if cur_word:
                         self._stop_readout_event.wait(self._get_word_pause_s())
                         self._speak_completed_word(cur_word, cur_has_unknown)
+                        words_spoken += 1
                     cur_word = []
                     cur_has_unknown = False
                     pause = self.LINE_PAUSE_S if (prev_line_idx is not None and line_idx != prev_line_idx) else self._get_word_pause_s()
@@ -1001,7 +1040,7 @@ class ScannerMode(BaseMode):
                             display.show_text_buffer(self.scanned_text)
 
                 if kind == "unknown" or not ch.strip():
-                    cur_has_unknown = True
+                    cur_has_unknown = any_unknown = True
                     if speech:
                         speech.speak_text(get_string("SCANNER_UNKNOWN_CELL", lang), interrupt=False)
                     if self._stop_readout_event.wait(self._get_char_pace_s()):
@@ -1020,6 +1059,12 @@ class ScannerMode(BaseMode):
                 if not cur_has_unknown:
                     self._stop_readout_event.wait(self._get_word_pause_s())
                 self._speak_completed_word(cur_word, cur_has_unknown)
+                words_spoken += 1
+                # Two or more words: after the last word, say the whole line once,
+                # naturally ("sixth event"), so the pupil hears it as a phrase.
+                if words_spoken >= 2 and not any_unknown and not self._stop_readout_event.is_set():
+                    if not self._stop_readout_event.wait(self.PHRASE_PAUSE_S):
+                        self._speak_whole_phrase(result)
                 if not self._stop_readout_event.is_set():
                     self._stop_readout_event.wait(1.5)
         finally:
