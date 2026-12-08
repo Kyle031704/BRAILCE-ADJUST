@@ -177,6 +177,11 @@ class EvdevInputDevice(KeyboardInputDevice):
     # keypad ("h" coming out as "hh" / "hhh"), not a real press. A child re-pressing the
     # same Braille chord on purpose takes far longer. Set input.repeat_guard_ms (0 = off).
     DEFAULT_REPEAT_GUARD_S = 0.15
+    # The braille38 keypad drops and re-sends Space while it is held (a key-up ~20 ms
+    # after the press, then a new press ~150 ms later, also whenever a second key is
+    # pressed with Space). A Space press this soon after the previous Space press OR
+    # release is that glitch, not a new Space: holding Space no longer adds spaces.
+    SPACE_GUARD_S = 0.30
 
     # evdev KEY_* suffix -> normalized app key name (shared vocabulary)
     KEY_NAME_BY_SUFFIX: Dict[str, str] = {
@@ -245,6 +250,7 @@ class EvdevInputDevice(KeyboardInputDevice):
         self._modifiers: Set[str] = set()
         self._held_keys: Set[str] = set()
         self._last_space_time: float = 0.0
+        self._space_event_time: float = 0.0  # last Space press or release (glitch guard)
         self._last_enter_time: float = 0.0
         self._devices: List[Any] = []
         self._thread: Optional[threading.Thread] = None
@@ -404,6 +410,8 @@ class EvdevInputDevice(KeyboardInputDevice):
             if event.value == 0:
                 if name is not None:
                     self._held_keys.discard(name)
+                if name == "space":
+                    self._space_event_time = self._event_time(event)
                 return
             if event.value != 1:  # ignore auto-repeat (2)
                 return
@@ -418,6 +426,13 @@ class EvdevInputDevice(KeyboardInputDevice):
             if name is None:
                 return
             now = self._event_time(event)
+            if name == "space" and self._repeat_guard_s > 0:
+                since = now - self._space_event_time
+                self._space_event_time = now
+                if 0.0 <= since < self.SPACE_GUARD_S:
+                    self._held_keys.add("space")  # still held: Space + "+" / "-" works
+                    logger.debug("evdev: ignored re-sent Space (%.0f ms)", since * 1000)
+                    return
             last = self._last_press.get(name)
             self._last_press[name] = now
             if last is not None and 0.0 <= now - last < self._repeat_guard_s:
@@ -461,7 +476,9 @@ class EvdevInputDevice(KeyboardInputDevice):
             if "shift" in self._modifiers and len(name) == 1 and not name.isalpha():
                 name = self.SHIFT_SYMBOLS.get(name, name)
             # Volume: hold Space and press "+" (louder) or "-" (softer), as often as needed.
-            if name in self.SPACE_VOLUME and "space" in self._held_keys \
+            space_held = ("space" in self._held_keys
+                          or 0.0 <= now - self._space_event_time < self.SPACE_GUARD_S)
+            if name in self.SPACE_VOLUME and space_held \
                     and now - self._last_space_time < self.SPACE_HOLD_S:
                 self._last_space_time = now  # Space still counts as held for the next press
                 self._dispatch_key_name(self.SPACE_VOLUME[name], now)

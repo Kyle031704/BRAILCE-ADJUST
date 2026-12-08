@@ -56,12 +56,12 @@ def main() -> int:
             readable, _, _ = select.select(list(by_fd), [], [], 0.5)
             for fd in readable:
                 for event in by_fd[fd].read():
-                    if event.type != evdev.ecodes.EV_KEY or event.value == 2:
+                    if event.type != evdev.ecodes.EV_KEY:
                         continue
                     name = evdev.ecodes.KEY.get(event.code) or evdev.ecodes.BTN.get(event.code) or "?"
                     if isinstance(name, (list, tuple)):
                         name = "/".join(name)
-                    state = "DOWN" if event.value == 1 else "up"
+                    state = {1: "DOWN", 0: "up"}.get(event.value, "held (auto-repeat)")
                     print(f"{event.timestamp():.3f}  {name:<16} code {event.code:<4} {state}")
                     count += 1
     except KeyboardInterrupt:

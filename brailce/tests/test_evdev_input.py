@@ -546,3 +546,42 @@ class TestVolumeKeys:
         dev._process_evdev_event(_press(FAKE_ECODES.KEY_KPPLUS))
         types_ = self._types(collector)
         assert EventType.VOLUME_UP not in types_ and EventType.VOLUME_DOWN not in types_
+
+
+# ---------------------------------------------------------------------------
+# braille38 drops and re-sends Space while it is held (seen with tools/key_probe.py)
+# ---------------------------------------------------------------------------
+
+class TestSpaceResend:
+    def _play(self, dev, monkeypatch, events):
+        clock = [0.0]
+        monkeypatch.setattr(evdev_input.time, "time", lambda: clock[0])
+        for t, code, value in events:
+            clock[0] = t
+            dev._process_evdev_event(_press(code, value))
+
+    def test_held_space_resent_by_keypad_types_one_space(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        sp = FAKE_ECODES.KEY_SPACE
+        self._play(dev, monkeypatch, [
+            (100.000, sp, 1), (100.017, sp, 0),   # press, glitch key-up
+            (100.175, sp, 1), (100.190, sp, 0),   # re-sent while still held
+            (100.400, sp, 1), (100.900, sp, 0),   # re-sent again, then the real release
+        ])
+        assert [e.event_type for e in collector] == [EventType.SPACE_PRESSED]
+
+    def test_two_real_spaces_still_count(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        sp = FAKE_ECODES.KEY_SPACE
+        self._play(dev, monkeypatch, [
+            (100.0, sp, 1), (100.12, sp, 0),
+            (100.6, sp, 1), (100.72, sp, 0),
+        ])
+        assert [e.event_type for e in collector] == [EventType.SPACE_PRESSED] * 2
+
+    def test_space_minus_with_glitch_changes_volume_not_text(self, dev, collector, fake_evdev, monkeypatch) -> None:
+        """Probe trace: Space down, glitch up, then "-" and a re-sent Space together."""
+        sp, mi = FAKE_ECODES.KEY_SPACE, FAKE_ECODES.KEY_KPMINUS
+        self._play(dev, monkeypatch, [
+            (33.139, sp, 1), (33.156, sp, 0),
+            (33.313, mi, 1), (33.314, sp, 1), (33.425, mi, 0), (33.666, sp, 0),
+        ])
+        assert [e.event_type for e in collector] == [EventType.SPACE_PRESSED, EventType.VOLUME_DOWN]
