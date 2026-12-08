@@ -1312,7 +1312,18 @@ class OBREngine:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
             # Contrast and dark-pixel distribution gates:
             # 1. Reject computer screens / non-paper frames (e.g. test_real_cam.jpg) where dark pixels dominate
-            if float(np.mean(gray < 90)) > 0.15:
+            # "Dark" is relative to the page: in a dim room the paper itself is ~100, so a
+            # fixed 90 called a third of a good page dark and the live "Braille detected"
+            # never came (the scan itself still read it). Frames with a median of 130 or more
+            # keep the old gate exactly (below 90, at most 15%). In a dim frame "dark" is
+            # below 55% of the median, and only 5% may be that dark: a dim page has 0-2% on
+            # real Pi frames, people / floor / cloth in dim light 8-13%.
+            median_level = float(np.median(gray))
+            if median_level >= 130.0:
+                dark_level, dark_limit = 90.0, 0.15
+            else:
+                dark_level, dark_limit = 0.55 * median_level, 0.05
+            if float(np.mean(gray < dark_level)) > dark_limit:
                 return 0.0
 
             # 2. Reject high-frequency noise frames where std(gray - blur) is abnormally high

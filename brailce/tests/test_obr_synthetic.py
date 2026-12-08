@@ -73,3 +73,21 @@ def test_obr_too_small_gate_lattice(obr_engine):
     # Either unreadable or too_small
     if not res.get("readable"):
         assert res.get("reason") in ("too_small", "no_braille")
+
+
+def test_presence_on_dim_page(obr_engine):
+    """Dim room: the paper itself is ~100 and darker towards one side (like the Pi frames
+    "EXIT" / "END"). The live "Braille detected" must still come; a fixed "below 90" gate
+    called a fifth of the page dark and gave 0."""
+    import numpy as np
+
+    img, _, _ = generate_synthetic_braille_image(
+        "HELLO WORLD", dot_diameter=9.0, style="embossed",
+        blur_sigma=0.4, noise_sigma=2.5, uneven_lighting=True,
+    )
+    dim = img.astype(np.float32) * 0.5
+    ramp = np.linspace(0.72, 1.0, dim.shape[1])[None, :]
+    dim = dim * (ramp[..., None] if dim.ndim == 3 else ramp)
+    dim = np.clip(dim, 0, 255).astype(np.uint8)
+    assert float(np.median(dim)) < 130 and float(np.mean(dim < 90)) > 0.15
+    assert obr_engine.braille_presence_confidence(dim) >= 0.42
