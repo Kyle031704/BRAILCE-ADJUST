@@ -219,9 +219,16 @@ Brailce operates across four distinct modes, toggled cyclically using the physic
 * **Benefit:** Eliminates audio clipping, stuttering, and dropped syllables during rapid key entry.
 
 #### Function 24: Volume Control
-* **Trigger:** Hold **Space** and press **+** (louder) or **-** (softer), as many times as needed. Media volume keys and F12 / F11 also work. (Fn is the keypad's number key, so it is not used for volume.)
+* **Trigger:** Hold **Fn** and press **+** (louder) or **-** (softer), as many times as needed. Holding **Space** with + / - does the same (for a keypad whose Fn key sends nothing to the Pi), as do media volume keys and F12 / F11. Every other key pressed with Fn types as usual. `tools/key_probe.py` shows what the Fn key sends; `input.fn_key` in the config names it.
 * **Internal Process:** The MAX98357A amp has no volume control, so the level (10-100 %, steps of 10) is applied to the sound itself (`speaker_master.py`): 70 % is the normal sound, each step is 3 dB. Above 70 % the limiter keeps peaks below clipping, so the top steps get only a little louder; for a much louder speaker, raise the amp's GAIN pin (100 kOhm to GND = 15 dB). Never fully silent (minimum 10 %). The level is remembered across restarts (`~/.brailce_volume`).
-* **Output:** The status line shows e.g. *"Lakas ng tunog 80%  [########--]"* and the level is spoken.
+* **Output:** The bottom bar shows a speaker icon, a ten-step bar and the percentage, and the level is spoken.
+
+#### Function 24a: Repeat Last Word / Sentence (Free Input)
+* **Trigger:** **Fn + Enter**, or **Enter** when nothing is typed. Says the last word (after Space) or sentence (after Enter) again.
+
+#### Function 24c: Bluetooth Headphones
+* **Setup (once):** `sudo bash tools/setup_bluetooth_audio.sh` (installs bluez-alsa).
+* **Trigger:** In Free Input type **BT** then Enter with the headset in pairing mode: it is paired and connected (`brailce/audio/bluetooth.py`). A paired headset reconnects by itself. **BTOFF** then Enter goes back to the speaker. Output order: Bluetooth headset, USB audio, built-in speaker.
 
 #### Function 24b: Freeze Watchdog (auto restart)
 * **Internal Process:** `sudo bash tools/setup_watchdog.sh` (once) turns on two watchdogs. When the Brailce program freezes (no screen, no sound, keys do nothing), systemd restarts it after 10 s. When the whole Pi freezes (e.g. overheating or low voltage), the Pi hardware watchdog reboots it after 10 s. The app also restarts itself when a key press is stuck for 10 s, saving a report to `/root/.brailce_last_hang` (`brailce/core/watchdog.py`). CPU temperature and under-voltage flags go to `/root/.brailce_health.log` every minute.

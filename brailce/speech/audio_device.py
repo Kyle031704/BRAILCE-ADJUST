@@ -73,6 +73,15 @@ def _find_usb_audio_device() -> Optional[str]:
     return f"plughw:{usb_card},0" if usb_card is not None else None
 
 
+def _find_bluetooth_audio_device() -> Optional[str]:
+    """Bluetooth headphones connected right now (bluealsa:DEV=...,PROFILE=a2dp), or None."""
+    try:
+        from brailce.audio.bluetooth import BluetoothAudio
+        return BluetoothAudio.playback_device()
+    except Exception:
+        return None
+
+
 def _find_best_alsa_device() -> Optional[str]:
     """Best hardware playback device: plugged-in USB headphones/speaker first
     (when preferred), else the I2S DAC (MAX98357A), else any USB card."""
@@ -244,24 +253,26 @@ class AudioDeviceCoordinator:
             logger.debug("Audio file does not exist: %r", wav_path)
             return False
 
-        # USB headphones / speaker plugged in: play the original file there first.
+        # Bluetooth headphones connected, or USB headphones / speaker plugged in: play
+        # the original file there first (Bluetooth before USB).
         if sys.platform != "win32":
-            usb_dev = _find_usb_audio_device()
-            if usb_dev:
+            for ext_dev in (_find_bluetooth_audio_device(), _find_usb_audio_device()):
+                if not ext_dev:
+                    continue
                 from brailce.speech.speaker_master import SpeakerMaster
-                usb_path = SpeakerMaster.mastered_path(wav_path, boost=False)
+                ext_path = SpeakerMaster.mastered_path(wav_path, boost=False)
                 try:
                     with cls._lock:
-                        if cls._run_aplay(["aplay", "-D", usb_dev, "-q", usb_path], owner, timeout):
+                        if cls._run_aplay(["aplay", "-D", ext_dev, "-q", ext_path], owner, timeout):
                             return True
                 finally:
-                    if usb_path != wav_path and os.path.abspath(wav_path).startswith(
+                    if ext_path != wav_path and os.path.abspath(wav_path).startswith(
                             os.path.abspath(tempfile.gettempdir())):
                         try:
-                            os.remove(usb_path)
+                            os.remove(ext_path)
                         except OSError:
                             pass
-                logger.debug("USB audio playback failed; using the built-in speaker.")
+                logger.debug("Playback on %s failed; trying the next output.", ext_dev)
 
         # Optional loudness mastering (speech.loudness_boost_db > 0): play a mastered
         # COPY of the file, still passed whole to aplay. Off (0 dB) = original file.

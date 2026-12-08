@@ -52,6 +52,8 @@ class FreeInputMode(BaseMode):
     def __init__(self, app: "BrailceApp") -> None:
         super().__init__(app)
         self._filipino_engine: Optional[FilipinoEngine] = None
+        # Last word (Space) or sentence (Enter) that was spoken, for Fn + Enter
+        self._last_spoken: str = ""
 
     @property
     def language(self) -> str:
@@ -91,6 +93,8 @@ class FreeInputMode(BaseMode):
             self._handle_clear()
         elif event.event_type == EventType.ENTER_PRESSED:
             self._handle_enter()
+        elif event.event_type == EventType.REPEAT_PRESSED:
+            self._handle_repeat()
         elif event.event_type == EventType.LANGUAGE_TOGGLE:
             if hasattr(self.app, "toggle_language"):
                 self.app.toggle_language()
@@ -191,13 +195,61 @@ class FreeInputMode(BaseMode):
 
         if self.app.speech and last_word:
             self.app.speech.speak_word_clean(last_word)
+        if last_word:
+            self._last_spoken = last_word
 
         logger.info("FreeInput: SPACE (word: %r)", last_word)
+
+    def _speak_phrase(self, text: str) -> None:
+        """Say a typed word or sentence the way Enter does."""
+        if not self.app.speech or not text:
+            return
+        words = text.split()
+        if len(words) == 1:
+            self.app.speech.speak_word_clean(words[0])
+        elif getattr(self, "language", "en") == "fil":
+            self.app.speech.speak_response_text(text, interrupt=False, lang="fil")
+        else:
+            self.app.speech.speak_sentence(text, interrupt=False)
+
+    def _handle_repeat(self) -> None:
+        """Fn + Enter (or Enter with nothing typed): say the last word / sentence again."""
+        from brailce.i18n.strings import get_string
+        text = self._last_spoken
+        if not text:
+            msg = get_string("REPEAT_NOTHING", self.language)
+            if self.app.display:
+                self.app.display.show_status(msg)
+            if self.app.speech:
+                self.app.speech.speak_text(msg, interrupt=True)
+            return
+        if self.app.speech:
+            try:
+                self.app.speech.stop()  # a repeat starts over instead of queueing behind itself
+            except Exception:
+                logger.debug("Could not stop speech before repeat.", exc_info=True)
+        self._speak_phrase(text)
+        if self.app.display:
+            self.app.display.show_status(f'Spoken: "{text.lower()}"')
+        logger.info("FreeInput: REPEAT %r", text)
 
     def _handle_enter(self) -> None:
         """Handle enter button press - speak the accumulated sentence."""
         query = self.state.text_buffer.strip()
         if not query:
+            if self._last_spoken:  # nothing typed: Enter says the last one again
+                self._handle_repeat()
+            return
+
+        # Bluetooth headphones: type "BT" + Enter to connect, "BTOFF" + Enter to go back
+        # to the speaker.
+        if query.upper() in ("BT", "BLUETOOTH", "BTOFF", "BT OFF"):
+            self.state.clear_buffer()
+            if self.app.display:
+                self.app.display.show_text_buffer("")
+            starter = getattr(self.app, "bluetooth_command", None)
+            if callable(starter):
+                starter(connect=query.upper() in ("BT", "BLUETOOTH"))
             return
 
         # Check for Language Mode Toggle: "FIL" or "EN"
@@ -233,17 +285,8 @@ class FreeInputMode(BaseMode):
             logger.info("FreeInput: Language switched to EN (English)")
             return
 
-        words = query.split()
-        is_single_word = len(words) == 1
-
-        if self.app.speech:
-            if is_single_word:
-                self.app.speech.speak_word_clean(words[0])
-            else:
-                if getattr(self, "language", "en") == "fil":
-                    self.app.speech.speak_response_text(query, interrupt=False, lang="fil")
-                else:
-                    self.app.speech.speak_sentence(query, interrupt=False)
+        self._speak_phrase(query)
+        self._last_spoken = query
 
         # Reset buffer so next typing starts completely fresh without old inputs
         self.state.clear_buffer()
@@ -258,6 +301,7 @@ class FreeInputMode(BaseMode):
 
         if self.app.display and removed:
             self.app.display.show_character("Backspace")
+            self.app.display.show_braille(" ", "No dots", "○\n○\n○")  # not the old key's dots
             self.app.display.show_text_buffer(self.state.text_buffer)
 
         if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
@@ -273,6 +317,7 @@ class FreeInputMode(BaseMode):
         
         if self.app.display:
             self.app.display.show_character("Cleared")
+            self.app.display.show_braille(" ", "No dots", "○\n○\n○")
             self.app.display.show_text_buffer("")
             self.app.display.show_status("Buffer cleared")
             

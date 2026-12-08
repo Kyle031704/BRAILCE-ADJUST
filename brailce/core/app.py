@@ -21,6 +21,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -101,6 +102,7 @@ class BrailceApp:
     def setup(self) -> None:
         """Initialize all subsystems based on configuration."""
         logger.info("Brailce application setup starting...")
+        setup_started = time.monotonic()
 
         # ---- Input Device ----
         # "keyboard" (default) AUTO-selects the direct USB /dev/input path
@@ -202,11 +204,8 @@ class BrailceApp:
         autofocus = bool(self.config.get("vision", "autofocus", default=True))
         focus_value = int(self.config.get("vision", "focus_value", default=-1))
 
-        if vision_driver == "simulated":
-            self.camera = SimulatedCamera(image_path=test_image if test_image else None)
-        elif vision_driver == "picamera":
-            self.camera = PiCameraDevice()
-        else:  # "usb" or "auto"
+        def _open_real_camera() -> None:
+            started = time.monotonic()
             cam_res = self.config.get("vision", "resolution", default=(1280, 720))
             still_res = self.config.get("vision", "still_resolution", default=(1920, 1080))
             usb_cam = UsbWebcamDevice(
@@ -217,20 +216,44 @@ class BrailceApp:
                 focus_value=focus_value,
             )
             if usb_cam.is_available():
-                self.camera = usb_cam
+                camera: CameraDevice = usb_cam
                 logger.info("Using connected USB webcam.")
             else:
                 pi_cam = PiCameraDevice()
                 if pi_cam.is_available():
-                    self.camera = pi_cam
+                    camera = pi_cam
                     logger.info("Using physical Raspberry Pi Camera Module.")
                 elif test_image and os.path.isfile(test_image):
-                    self.camera = SimulatedCamera(image_path=test_image)
+                    camera = SimulatedCamera(image_path=test_image)
                     logger.info("Physical camera not active — using test_image SimulatedCamera.")
                 else:
-                    self.camera = usb_cam
+                    camera = usb_cam
                     logger.info("Physical camera not detected — will report camera not connected cleanly.")
-            
+            # Frames are only read while Scanner Mode is on screen (saves CPU, heat, battery)
+            if self.state.mode != AppMode.SCANNER and hasattr(camera, "set_paused"):
+                camera.set_paused(True)
+            self.camera = camera
+            if self.state.mode == AppMode.SCANNER and hasattr(camera, "set_paused"):
+                camera.set_paused(False)
+            logger.info("Camera ready after %.1f s.", time.monotonic() - started)
+
+        if vision_driver == "simulated":
+            self.camera = SimulatedCamera(image_path=test_image if test_image else None)
+        elif vision_driver == "picamera":
+            self.camera = PiCameraDevice()
+        elif bool(self.config.get("vision", "background_init", default=True)):
+            # Finding and warming up the webcam takes several seconds (up to 20 s when it
+            # is missing). It is only needed in Scanner Mode, so it is opened in the
+            # background and the keypad, screen and voice are ready without waiting for it.
+            def _camera_thread() -> None:
+                try:
+                    _open_real_camera()
+                except Exception:
+                    logger.exception("Camera start-up failed.")
+            threading.Thread(target=_camera_thread, name="brailce-camera-init", daemon=True).start()
+        else:  # "usb" or "auto", opened before the app starts
+            _open_real_camera()
+
         model_path = self.config.get("vision", "model_path", default="brailce/vision/yolov8_braille.pt")
         conf = float(self.config.get("vision", "confidence_threshold", default=0.22))
         iou = float(self.config.get("vision", "iou_threshold", default=0.45))
@@ -259,11 +282,24 @@ class BrailceApp:
         self.mode_manager.register_listener(self._on_mode_change)
 
         # ---- System Checks ----
+        # In the background: the Ollama check alone can wait 5 s for an answer, and the
+        # result is only written to the log.
         ai_host = self.config.get("ai", "host", default="http://127.0.0.1:11434")
-        checks = run_all_checks(ollama_host=ai_host)
-        for check in checks:
-            if not check.available:
-                self.display.show_status(f"⚠ {check.name}: {check.message}")
+
+        def _checks_thread() -> None:
+            try:
+                run_all_checks(ollama_host=ai_host)
+            except Exception:
+                logger.debug("System checks failed.", exc_info=True)
+        threading.Thread(target=_checks_thread, name="brailce-system-checks", daemon=True).start()
+
+        # ---- Bluetooth headphones (optional; tools/setup_bluetooth_audio.sh) ----
+        try:
+            from brailce.audio.bluetooth import BluetoothAudio
+            if bool(self.config.get("speech", "bluetooth_audio", default=True)):
+                BluetoothAudio.start_monitor()
+        except Exception:
+            logger.debug("Bluetooth audio monitor could not start.", exc_info=True)
 
         # ---- Display Initial State ----
         self.display.show_mode(self.state.mode)
@@ -296,6 +332,7 @@ class BrailceApp:
         self._setup_shutdown_button()
 
         logger.info("Brailce application setup complete.")
+        logger.info("Brailce ready in %.1f s.", time.monotonic() - setup_started)
         logger.info(
             "Input: %s | Display: %s | Speech: %s",
             self.input_device.device_name,
@@ -486,10 +523,61 @@ class BrailceApp:
                 return
 
             # ---- Mode-specific events ----
+            # One key press = ONE screen update. Each show_* call used to send its own
+            # update over the slow SPI bus (4 per letter), which made typing feel sluggish.
             if self._active_mode:
-                self._active_mode.handle_event(event)
+                with self._display_batch():
+                    self._active_mode.handle_event(event)
         except Exception as exc:
             logger.error("Error handling input event %s: %s", event, exc, exc_info=True)
+
+    def _display_batch(self) -> Any:
+        """Context manager grouping display calls into one LCD update (no-op for
+        displays without batch())."""
+        import contextlib
+        batch = getattr(self.display, "batch", None) if self.display else None
+        if callable(batch):
+            try:
+                return batch()
+            except Exception:
+                logger.debug("Display batch unavailable.", exc_info=True)
+        return contextlib.nullcontext()
+
+    # ---- Bluetooth headphones ("BT" + Enter / "BTOFF" + Enter in Free Input) ----
+
+    def bluetooth_command(self, connect: bool = True) -> None:
+        """Connect Bluetooth headphones (or go back to the speaker) without blocking the keypad."""
+        from brailce.i18n.strings import get_string
+
+        def say(key: str, **kwargs: Any) -> None:
+            msg = get_string(key, self.state.language, **kwargs)
+            try:
+                if self.display:
+                    self.display.show_status(msg)
+                if self.speech:
+                    self.speech.speak_text(msg, interrupt=True)
+            except Exception:
+                logger.debug("Bluetooth message failed.", exc_info=True)
+
+        def worker() -> None:
+            try:
+                from brailce.audio.bluetooth import BluetoothAudio
+                if not BluetoothAudio.available():
+                    say("BT_UNAVAILABLE")
+                    return
+                BluetoothAudio.start_monitor()
+                if not connect:
+                    BluetoothAudio.disconnect()
+                    say("BT_OFF")
+                    return
+                say("BT_SEARCHING")
+                ok, name = BluetoothAudio.connect()
+                logger.info("Bluetooth connect: %s %s", "ok" if ok else "none found", name)
+                say("BT_CONNECTED" if ok else "BT_NOT_FOUND")
+            except Exception:
+                logger.exception("Bluetooth command failed.")
+
+        threading.Thread(target=worker, name="brailce-bluetooth-cmd", daemon=True).start()
 
     # ---- Volume (Fn + "+" / Fn + "-") ----
 
@@ -507,8 +595,12 @@ class BrailceApp:
         if self.speech:
             self.speech.set_volume(new_vol)
         if self.display:
-            bar = "#" * (new_vol // 10) + "-" * (10 - new_vol // 10)
-            self.display.show_status(f"{get_string('VOLUME_STATUS', self.state.language, vol=new_vol)}  [{bar}]")
+            show_volume = getattr(self.display, "show_volume", None)
+            if callable(show_volume):  # LCD: speaker icon + ten-step bar + percentage
+                show_volume(new_vol, get_string("VOLUME_LABEL", self.state.language))
+            else:
+                bar = "#" * (new_vol // 10) + "-" * (10 - new_vol // 10)
+                self.display.show_status(f"{get_string('VOLUME_STATUS', self.state.language, vol=new_vol)}  [{bar}]")
         if self.speech:
             self.speech.speak_text(get_string("VOLUME_ANNOUNCE", self.state.language, vol=new_vol), interrupt=True)
         try:

@@ -13,7 +13,10 @@ Supports:
 from __future__ import annotations
 
 import logging
-from typing import Optional
+import statistics
+import time
+from collections import deque
+from typing import Deque, Optional
 
 from brailce.power.base import PowerMonitor, PowerStatus
 
@@ -26,11 +29,59 @@ class PiPowerMonitor(PowerMonitor):
     Detects UPS HAT if present; otherwise assumes plugged into 5V power supply (100%).
     """
 
+    # One failed I2C read must not change the number on screen: the last good reading is
+    # kept, and only after this many failed reads in a row is "no data" reported.
+    MAX_READ_FAILURES = 6
+    # Fuel-gauge readings jump (most of all right after the charger is plugged in or
+    # removed). The shown percentage is the median of the last few readings and moves at
+    # most one point per SLEW_SECONDS_PER_POINT; a real battery charges and drains far
+    # slower than that.
+    MEDIAN_WINDOW = 5
+    SLEW_SECONDS_PER_POINT = 20.0
+
     def __init__(self) -> None:
         self._bus = None
         self._ups_type: Optional[str] = None
         self._ups_addr: int = 0x41
+        self._raw_window: Deque[int] = deque(maxlen=self.MEDIAN_WINDOW)
+        self._shown_pct: Optional[int] = None
+        self._shown_time: float = 0.0
+        self._last_good: Optional[PowerStatus] = None
+        self._read_failures: int = 0
         self._init_i2c()
+
+    def _smooth(self, raw_pct: int, now: Optional[float] = None) -> int:
+        """Steady percentage for the screen and the announcements (see MEDIAN_WINDOW)."""
+        now = time.monotonic() if now is None else now
+        self._raw_window.append(int(raw_pct))
+        target = int(round(statistics.median(self._raw_window)))
+        if self._shown_pct is None:
+            self._shown_pct, self._shown_time = target, now
+            return target
+        steps = int((now - self._shown_time) / self.SLEW_SECONDS_PER_POINT)
+        if target == self._shown_pct:
+            self._shown_time = now
+        elif steps >= 1:
+            diff = target - self._shown_pct
+            self._shown_pct += max(-steps, min(steps, diff))
+            self._shown_time = now
+        return self._shown_pct
+
+    def _good(self, status: PowerStatus) -> PowerStatus:
+        self._last_good = status
+        self._read_failures = 0
+        return status
+
+    def _read_failed(self, what: str, exc: Exception) -> PowerStatus:
+        """A failed read keeps the last good reading (never a made-up 100%)."""
+        self._read_failures += 1
+        logger.debug("%s read error (%d in a row): %s", what, self._read_failures, exc)
+        if self._last_good is not None and self._read_failures <= self.MAX_READ_FAILURES:
+            return self._last_good
+        if self._read_failures == self.MAX_READ_FAILURES + 1:
+            logger.warning("UPS battery gauge stopped answering (%s).", what)
+        return PowerStatus(percentage=None, is_charging=None, is_plugged_in=None,
+                           status_text="UPS not answering")
 
     def _init_i2c(self) -> None:
         """Attempt to detect I2C battery management chips (INA219, MAX17048)."""
@@ -87,14 +138,15 @@ class PiPowerMonitor(PowerMonitor):
                 else:
                     pct = max(0, min(100, int((volts - 3.2) / (4.2 - 3.2) * 100)))
                     charging = volts > 4.15
-                return PowerStatus(
+                pct = self._smooth(pct)
+                return self._good(PowerStatus(
                     percentage=pct,
                     is_charging=charging,
                     is_plugged_in=charging or pct >= 95,
                     status_text=f"UPS: {pct}% ({volts:.2f}V)",
-                )
+                ))
             except Exception as e:
-                logger.debug("INA219 read error: %s", e)
+                return self._read_failed("INA219", e)
 
         # 1b. Read from MAX17040 / MAX17048 fuel gauge (Geekworm X1203 UPS at 0x36)
         if self._ups_type == "max17048" and self._bus:
@@ -105,7 +157,11 @@ class PiPowerMonitor(PowerMonitor):
 
                 soc_raw = self._bus.read_word_data(self._ups_addr, 0x04)
                 soc_swap = ((soc_raw << 8) & 0xFF00) | ((soc_raw >> 8) & 0x00FF)
-                pct = max(0, min(100, int(round(soc_swap / 256.0))))
+                raw_pct = soc_swap / 256.0
+                if not (0.0 <= raw_pct <= 130.0) or not (2.0 <= volts <= 5.0):
+                    # 0xFFFF-style garbage from a disturbed I2C transfer, not a reading
+                    raise ValueError(f"implausible gauge reading: {raw_pct:.1f}% {volts:.2f}V")
+                pct = self._smooth(max(0, min(100, int(round(raw_pct)))))
 
                 # Geekworm X1203 Power Loss Detection (PLD) on GPIO 6 (1=AC present, 0=battery)
                 plugged = False
@@ -126,14 +182,14 @@ class PiPowerMonitor(PowerMonitor):
                     pass
 
                 charging = plugged and pct < 99
-                return PowerStatus(
+                return self._good(PowerStatus(
                     percentage=pct,
                     is_charging=charging,
                     is_plugged_in=plugged,
                     status_text=f"UPS X1203: {pct}% ({volts:.2f}V)",
-                )
+                ))
             except Exception as e:
-                logger.debug("MAX17040/17048 read error: %s", e)
+                return self._read_failed("MAX17040/17048", e)
 
         # 2. Read from Linux power_supply sysfs if present
         import os

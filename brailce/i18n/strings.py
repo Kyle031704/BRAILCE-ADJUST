@@ -41,6 +41,34 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "en": "Volume {vol}%",
         "fil": "Lakas ng tunog {vol}%",
     },
+    "VOLUME_LABEL": {
+        "en": "Volume",
+        "fil": "Lakas ng tunog",
+    },
+    "REPEAT_NOTHING": {
+        "en": "Nothing to repeat yet.",
+        "fil": "Wala pang uulitin.",
+    },
+    "BT_SEARCHING": {
+        "en": "Bluetooth. Put your headphones in pairing mode.",
+        "fil": "Bluetooth. Ilagay ang headphones sa pairing mode.",
+    },
+    "BT_CONNECTED": {
+        "en": "Bluetooth headphones connected.",
+        "fil": "Nakakonekta na ang Bluetooth headphones.",
+    },
+    "BT_NOT_FOUND": {
+        "en": "No Bluetooth headphones found.",
+        "fil": "Walang nahanap na Bluetooth headphones.",
+    },
+    "BT_OFF": {
+        "en": "Bluetooth headphones off. Using the speaker.",
+        "fil": "Hindi na gamit ang Bluetooth headphones. Speaker na ang gamit.",
+    },
+    "BT_UNAVAILABLE": {
+        "en": "Bluetooth audio is not set up on this device.",
+        "fil": "Hindi pa handa ang Bluetooth sa device na ito.",
+    },
     "VOLUME_ANNOUNCE": {
         "en": "Volume {vol} percent",
         "fil": "Lakas ng tunog {vol} porsyento",

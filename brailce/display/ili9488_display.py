@@ -239,6 +239,10 @@ class ILI9488Display(DisplayDevice):
         # Which screen layout is currently on the canvas ("input", "math_result", ...).
         self._layout: Optional[str] = None
         self._math_braille_box: Optional[Tuple[int, int, int, int]] = None
+        # Camera preview: counts every normal screen update, so the preview knows when
+        # the header / status bar on the panel are no longer the ones it drew.
+        self._flush_serial = 0
+        self._preview_chrome: Optional[Tuple[Any, ...]] = None
 
         if fb_path:
             self._fb_path = fb_path
@@ -428,6 +432,7 @@ class ILI9488Display(DisplayDevice):
         if not self._image or self._batch_depth > 0:
             return
 
+        self._flush_serial += 1
         with self._display_lock:
             # Direct SPI via luma.lcd (Raspberry Pi 5)
             if self._device is not None:
@@ -461,6 +466,41 @@ class ILI9488Display(DisplayDevice):
                 except Exception as exc:
                     logger.debug("Framebuffer write error: %s", exc)
 
+
+    def _push_region(self, box: Tuple[int, int, int, int]) -> bool:
+        """Send one rectangle of the canvas to the panel in a single SPI write.
+
+        The normal update compares the screen in 64 small tiles and sends each changed
+        tile on its own, which is right for typing (little changes) but slow for a
+        camera picture (everything changes: 64 separate writes per frame). Returns
+        False when the fast path is not available, so the caller does a normal update."""
+        dev = self._device
+        fb = getattr(dev, "framebuffer", None)
+        prev = getattr(fb, "prev_image", None)
+        if dev is None or prev is None or not hasattr(dev, "command") or not hasattr(dev, "data"):
+            return False
+        left, top, right, bottom = [int(v) for v in box]
+        if right <= left or bottom <= top or prev.size != self._image.size:
+            return False
+        try:
+            region = self._image.crop((left, top, right, bottom))
+            l, t, r, b = (left, top, right, bottom)
+            offsets = getattr(dev, "apply_offsets", None)
+            if callable(offsets):
+                l, t, r, b = offsets((left, top, right, bottom))
+            dev.command(0x2a, l >> 8, l & 0xff, (r - 1) >> 8, (r - 1) & 0xff)
+            dev.command(0x2b, t >> 8, t & 0xff, (b - 1) >> 8, (b - 1) & 0xff)
+            dev.command(0x2c)
+            dev.data(region.tobytes())
+            prev.paste(region, (left, top))  # keep the tile comparison in step with the panel
+            return True
+        except Exception as exc:
+            logger.debug("Fast preview update failed (%s); using the normal update.", exc)
+            try:
+                fb.prev_image = None  # next normal update redraws the whole screen
+            except Exception:
+                pass
+            return False
 
     # =========================================================================
     # Battery state
@@ -1261,6 +1301,8 @@ class ILI9488Display(DisplayDevice):
         try:
             from PIL import Image, ImageDraw
 
+            frame_scale = 1.0  # how much the frame was already shrunk (for the overlays)
+
             # 1. Normalise input frame into an RGB PIL Image
             if isinstance(frame, Image.Image):
                 frame_pil = frame.convert("RGB")
@@ -1281,6 +1323,20 @@ class ILI9488Display(DisplayDevice):
                             arr = np.clip(arr, 0, 255).astype(np.uint8)
                     else:
                         arr = np.clip(arr, 0, 255).astype(np.uint8)
+
+                # Shrink the big camera frame first (OpenCV, fast); everything after
+                # that then works on a screen-sized picture.
+                try:
+                    import cv2
+                    sh, sw = arr.shape[:2]
+                    pre = min(float(self._width) / max(1, sw),
+                              float(max(10, self._footer_y - HEADER_H - 1)) / max(1, sh))
+                    if pre < 1.0:
+                        arr = cv2.resize(arr, (max(1, int(round(sw * pre))), max(1, int(round(sh * pre)))),
+                                         interpolation=cv2.INTER_AREA)
+                        frame_scale = pre
+                except Exception:
+                    pass
 
                 if arr.ndim == 2:
                     arr_rgb = np.stack([arr, arr, arr], axis=-1)
@@ -1311,10 +1367,14 @@ class ILI9488Display(DisplayDevice):
             nw = max(1, int(round(fw * scale)))
             nh = max(1, int(round(fh * scale)))
 
-            resized_pil = frame_pil.resize(
-                (nw, nh),
-                Image.Resampling.BILINEAR if hasattr(Image, "Resampling") else Image.BILINEAR,
-            )
+            if (nw, nh) == (fw, fh):
+                resized_pil = frame_pil
+            else:
+                resized_pil = frame_pil.resize(
+                    (nw, nh),
+                    Image.Resampling.BILINEAR if hasattr(Image, "Resampling") else Image.BILINEAR,
+                )
+            scale *= frame_scale  # overlay boxes are in full camera-frame pixels
 
             preview_img = Image.new("RGB", (self._width, self._height), color=Palette.BG)
             ox = int((self._width - nw) // 2)
@@ -1418,7 +1478,13 @@ class ILI9488Display(DisplayDevice):
 
             # Direct SPI / framebuffer flush (must be done while holding lock)
             if self._device is not None:
-                self._device.display(self._image)
+                # Header and status bar are sent only when they changed; otherwise just
+                # the camera picture goes out, as one write.
+                chrome = (st, pill_text, distance_state, self._get_battery_info(), self._battery_known(),
+                          self._language, ox, oy, nw, nh, self._flush_serial)
+                if overlays or chrome != self._preview_chrome or not self._push_region((ox, oy, ox + nw, oy + nh)):
+                    self._device.display(self._image)
+                    self._preview_chrome = chrome
             elif self._fb_file and self._image:
                 try:
                     import numpy as np
@@ -1470,6 +1536,52 @@ class ILI9488Display(DisplayDevice):
             return
         self._last_status_msg = message
         self._draw_footer(message)
+        self._flush_to_hardware()
+
+    @_canvas_locked
+    def show_volume(self, level: int, label: str = "") -> None:
+        """Volume in the bottom bar: speaker icon, name, ten-step bar and the percentage."""
+        if not self._draw:
+            return
+        level = max(0, min(100, int(level)))
+        label = label or ("Lakas ng tunog" if self._language == "fil" else "Volume")
+        self._last_status_msg = f"{label} {level}%"
+        accent = self._accent()
+        fy = self._footer_y
+        cy = fy + FOOTER_H / 2
+        self._draw.rectangle([(0, fy), (self._width, self._height)], fill=Palette.BG)
+        self._draw.line([(0, fy), (self._width, fy)], fill=Palette.BORDER, width=1)
+
+        # Speaker icon: box + cone, with sound waves
+        x = MARGIN
+        self._draw.rectangle([(x, cy - 3), (x + 4, cy + 3)], fill=accent)
+        self._polygon([(x + 4, cy - 3), (x + 10, cy - 8), (x + 10, cy + 8), (x + 4, cy + 3)], fill=accent)
+        self._draw.arc([(x + 7, cy - 5), (x + 17, cy + 5)], -55, 55, fill=accent, width=2)
+        if level >= 50:
+            self._draw.arc([(x + 5, cy - 9), (x + 23, cy + 9)], -55, 55, fill=accent, width=2)
+
+        # Percentage, right aligned
+        pct = f"{level}%"
+        pf = self._f(15, True)
+        pw = self._tw("100%", pf)
+        right = self._width - MARGIN
+        self._text_center(right - self._tw(pct, pf) / 2, cy, pct, 15, True, Palette.TEXT)
+
+        # Ten-step bar next to the percentage
+        seg_w, seg_h, gap = 15, 12, 4
+        bar_w = 10 * seg_w + 9 * gap
+        bx = right - pw - 12 - bar_w
+        filled = int(round(level / 10.0))
+        for i in range(10):
+            sx = bx + i * (seg_w + gap)
+            self._rrect((sx, cy - seg_h / 2, sx + seg_w, cy + seg_h / 2), 3,
+                        fill=accent if i < filled else Palette.SURFACE_HI)
+
+        # Name between the icon and the bar
+        lf = self._f(13, True)
+        lx = x + 32
+        name = self._fit(label, lf, bx - 10 - lx)
+        self._text_center(lx + self._tw(name, lf) / 2, cy, name, 13, True, Palette.TEXT_2)
         self._flush_to_hardware()
 
     @_canvas_locked

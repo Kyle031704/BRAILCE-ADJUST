@@ -158,9 +158,18 @@ class EvdevInputDevice(KeyboardInputDevice):
 
     SOURCE_NAME = "evdev"
     RESCAN_SECONDS = 5.0  # hotplug re-enumeration when no keyboard found
-    COMBO_WINDOW_S = 0.30  # Space + Enter pressed within this window -> Change Mode
-    # Space held + "+" / "-" -> volume up / down (F12 / F11). The keypad can lose a key-up,
-    # so Space counts as held only this long after its press or the last volume press.
+    # Space + Enter pressed within this window -> Change Mode. Measured between the two
+    # key presses themselves (kernel time stamps), not when the app got round to them.
+    COMBO_WINDOW_S = 0.40
+    # Fn held + "+" / "-" -> volume up / down (F12 / F11); Fn held + Enter -> say the last
+    # word / sentence again. Every other key pressed with Fn types as usual (Fn is also
+    # the keypad's number key). The keypad can lose a key-up, so Fn (and Space, below)
+    # counts as held only this long after its press or the last combo press.
+    FN_COMBOS: Dict[str, str] = {"+": "f12", "=": "f12", "-": "f11", "_": "f11", "enter": "repeat"}
+    FN_HOLD_S = 4.0
+    DEFAULT_FN_KEYS = ("KEY_FN",)
+    # Space held + "+" / "-" also changes the volume (for keypads whose Fn key sends
+    # nothing to the Pi).
     SPACE_VOLUME: Dict[str, str] = {"+": "f12", "=": "f12", "-": "f11", "_": "f11"}
     SPACE_HOLD_S = 3.0
     SELECT_TIMEOUT = 1.0  # keep the loop responsive to stop()
@@ -183,7 +192,7 @@ class EvdevInputDevice(KeyboardInputDevice):
         "BACKSPACE": "backspace",
         "ESC": "esc",
         "TAB": "tab",
-        "F1": "f1", "F2": "f2", "F3": "f3", "F11": "f11", "F12": "f12",
+        "F1": "f1", "F2": "f2", "F3": "f3", "F4": "repeat", "F11": "f11", "F12": "f12",
         # Media volume keys (what many keypads send for Fn + "+" / Fn + "-" themselves)
         "VOLUMEUP": "f12", "VOLUMEDOWN": "f11",
         "GRAVE": "`",
@@ -218,8 +227,17 @@ class EvdevInputDevice(KeyboardInputDevice):
         mode_getter: Optional[callable] = None,
         name_match: Optional[str] = None,
         repeat_guard_s: Optional[float] = None,
+        fn_keys: Optional[Any] = None,
+        key_map: Optional[Dict[str, str]] = None,
     ) -> None:
         super().__init__(mode_getter=mode_getter)
+        # input.fn_key: evdev name(s) of the key that works as Fn ("KEY_FN" by default);
+        # input.key_map: extra {"KEY_...": app key name} entries, e.g. {"KEY_F13": "repeat"}.
+        if isinstance(fn_keys, str):
+            fn_keys = [fn_keys]
+        self._fn_key_names = tuple(str(k).upper() for k in (fn_keys or self.DEFAULT_FN_KEYS) if k)
+        self._extra_key_map = {str(k).upper(): str(v) for k, v in (key_map or {}).items()}
+        self._fn_time: float = 0.0
         self._name_match = name_match or None
         self._repeat_guard_s = (self.DEFAULT_REPEAT_GUARD_S if repeat_guard_s is None
                                 else max(0.0, float(repeat_guard_s)))
@@ -331,8 +349,32 @@ class EvdevInputDevice(KeyboardInputDevice):
                 code = getattr(ecodes, "KEY_" + suffix, None)
                 if code is not None:
                     modifier_table[code] = modifier
+            for key_name, name in self._extra_key_map.items():
+                code = getattr(ecodes, key_name, None)
+                if code is not None:
+                    key_table[code] = name
+            for key_name in self._fn_key_names:
+                code = getattr(ecodes, key_name, None)
+                if code is not None:
+                    key_table.pop(code, None)
+                    modifier_table[code] = "fn"
         self._key_table = key_table
         self._modifier_table = modifier_table
+
+    @staticmethod
+    def _event_time(event: Any) -> float:
+        """When the key was really pressed (kernel time stamp). While the app is busy
+        with the previous key, presses wait in the kernel queue; timing combos by when
+        they are *read* made Space + Enter fail and let switch bounce through."""
+        stamp = getattr(event, "timestamp", None)
+        if callable(stamp):
+            try:
+                value = float(stamp())
+                if value > 0:
+                    return value
+            except Exception:
+                pass
+        return time.time()
 
     def _process_evdev_event(self, event: Any) -> None:
         """Translate one evdev event and dispatch via the shared pipeline."""
@@ -347,6 +389,8 @@ class EvdevInputDevice(KeyboardInputDevice):
             if modifier is not None:
                 if event.value:  # press or auto-repeat keeps the modifier held
                     self._modifiers.add(modifier)
+                    if modifier == "fn":
+                        self._fn_time = self._event_time(event)
                 else:
                     self._modifiers.discard(modifier)
                 return
@@ -373,12 +417,25 @@ class EvdevInputDevice(KeyboardInputDevice):
 
             if name is None:
                 return
-            now = time.time()
+            now = self._event_time(event)
             last = self._last_press.get(name)
             self._last_press[name] = now
             if last is not None and 0.0 <= now - last < self._repeat_guard_s:
                 logger.debug("evdev: ignored bounce of %r (%.0f ms)", name, (now - last) * 1000)
                 return
+            # Fn held: "+" / "-" change the volume, Enter repeats the last word / sentence.
+            # Any other key types as usual.
+            if "fn" in self._modifiers and now - self._fn_time > self.FN_HOLD_S:
+                self._modifiers.discard("fn")  # its key-up was lost
+            if "fn" in self._modifiers:
+                fn_name = name
+                if "shift" in self._modifiers and len(name) == 1 and not name.isalpha():
+                    fn_name = self.SHIFT_SYMBOLS.get(name, name)
+                combo = self.FN_COMBOS.get(fn_name)
+                if combo is not None:
+                    self._fn_time = now  # Fn still counts as held for the next press
+                    self._dispatch_key_name(combo, now)
+                    return
             # Space + Enter combo on standalone USB keypad -> Change Mode.
             # Decided by press TIMING only (both pressed within 0.30s). The old
             # "still held" check misfired on keypads without 2-key rollover (Custom
@@ -388,13 +445,13 @@ class EvdevInputDevice(KeyboardInputDevice):
                 self._held_keys.add(name)
                 self._last_space_time = 0.0
                 self._last_enter_time = 0.0
-                self._dispatch_key_name("tab")
+                self._dispatch_key_name("tab", now)
                 return
             if name == "space" and (now - self._last_enter_time) < self.COMBO_WINDOW_S:
                 self._held_keys.add(name)
                 self._last_space_time = 0.0
                 self._last_enter_time = 0.0
-                self._dispatch_key_name("tab")
+                self._dispatch_key_name("tab", now)
                 return
             if name == "space":
                 self._last_space_time = now
@@ -407,9 +464,9 @@ class EvdevInputDevice(KeyboardInputDevice):
             if name in self.SPACE_VOLUME and "space" in self._held_keys \
                     and now - self._last_space_time < self.SPACE_HOLD_S:
                 self._last_space_time = now  # Space still counts as held for the next press
-                self._dispatch_key_name(self.SPACE_VOLUME[name])
+                self._dispatch_key_name(self.SPACE_VOLUME[name], now)
                 return
-            self._dispatch_key_name(name)
+            self._dispatch_key_name(name, now)
         except Exception as exc:
             logger.error("evdev event handling error: %s", exc, exc_info=True)
 
@@ -441,11 +498,19 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
         repeat_guard_s = None if guard_ms is None else float(guard_ms) / 1000.0
     except Exception:
         repeat_guard_s = None
+    try:
+        fn_keys = config.get("input", "fn_key", default=None) or None
+        key_map = config.get("input", "key_map", default=None) or None
+        if not isinstance(key_map, dict):
+            key_map = None
+    except Exception:
+        fn_keys, key_map = None, None
 
     if device_type == "evdev":
         logger.info("Input: direct USB keyboard (evdev) selected by config.")
         return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
-                                    repeat_guard_s=repeat_guard_s)
+                                    repeat_guard_s=repeat_guard_s,
+                                    fn_keys=fn_keys, key_map=key_map)
     if device_type == "terminal":
         return KeyboardInputDevice(mode_getter=mode_getter)
     if device_type == "keyboard":
@@ -454,7 +519,8 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
             if usb_keyboard_present(evdev_module, name_match):
                 logger.info("Input auto: USB keyboard detected - direct evdev input.")
                 return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
-                                    repeat_guard_s=repeat_guard_s)
+                                    repeat_guard_s=repeat_guard_s,
+                                    fn_keys=fn_keys, key_map=key_map)
             if not _stdin_is_tty():
                 # Headless (brailce.service): never block on stdin; the
                 # evdev loop re-enumerates so the keyboard can be plugged
@@ -463,7 +529,8 @@ def create_input_device(config: Any, mode_getter: Optional[callable] = None) -> 
                     "Input auto: no TTY - direct evdev input (hotplug tolerant)."
                 )
                 return EvdevInputDevice(mode_getter=mode_getter, name_match=name_match,
-                                    repeat_guard_s=repeat_guard_s)
+                                    repeat_guard_s=repeat_guard_s,
+                                    fn_keys=fn_keys, key_map=key_map)
         return KeyboardInputDevice(mode_getter=mode_getter)
 
     logger.warning(

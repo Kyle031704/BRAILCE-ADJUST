@@ -88,8 +88,9 @@ fi
 # Check for Ollama to set dependency
 OLLAMA_DEP=""
 if systemctl list-unit-files | grep -q "ollama.service"; then
-    OLLAMA_DEP="Wants=ollama.service\nAfter=ollama.service"
-    echo "✓ Detected local Ollama service — added to startup order."
+    # Wants only: Brailce must not wait for Ollama (and the network it waits for) to start
+    OLLAMA_DEP="Wants=ollama.service"
+    echo "✓ Detected local Ollama service."
 fi
 
 # Write systemd service file
@@ -97,7 +98,7 @@ echo "Writing ${SERVICE_FILE}..."
 sudo bash -c "cat > ${SERVICE_FILE}" <<EOF
 [Unit]
 Description=Brailce Assistive Device Standalone Service
-After=network.target sound.target multi-user.target
+After=local-fs.target sound.target
 ${OLLAMA_DEP}
 
 [Service]

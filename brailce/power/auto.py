@@ -45,6 +45,11 @@ class AutoPowerMonitor(PowerMonitor):
         return f"Auto Power Monitor ({active})"
 
     def _resolve(self) -> PowerMonitor:
+        if getattr(self._rpi, "_ups_type", None) is not None:
+            # The UPS HAT is the device's battery. It goes first: other things can show up
+            # in sysfs with a "capacity" of their own (a wireless keyboard, a headset).
+            self._active = self._rpi._ups_type
+            return self._rpi
         if self._sysfs.has_capacity_source():
             self._active = "sysfs"
             return self._sysfs

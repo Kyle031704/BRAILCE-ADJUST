@@ -34,6 +34,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # Ignore a second press of the same key within this many ms (keypad
         # switch bounce: "h" -> "hh"). 0 = off.
         "repeat_guard_ms": 150,
+        # evdev name of the keypad key that works as Fn (Fn + "+" / "-" = volume,
+        # Fn + Enter = say the last word / sentence again). tools/key_probe.py shows
+        # what each key sends.
+        "fn_key": "KEY_FN",
+        # Extra keys: {"KEY_...": app key name}, e.g. {"KEY_F13": "repeat"}
+        "key_map": {},
         # GPIO pin assignments — only used when device == "gpio"
         "gpio_pins": {
             "mode": None,
@@ -86,6 +92,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         # USB headphones / USB speaker, when plugged in, play instead of the built-in
         # speaker (original sound, no loudness boost). false = always the built-in speaker.
         "prefer_usb_audio": True,
+        # Bluetooth headphones (tools/setup_bluetooth_audio.sh; "BT" + Enter in Free
+        # Input connects them). false = never look for a Bluetooth headset.
+        "bluetooth_audio": True,
         # Mode announcement on Space+Enter: "first_time" = name + instruction the first
         # time each mode is entered after start-up, then only the name; "always" = always
         # with the instruction; "name_only" = only the name ("Math Mode").

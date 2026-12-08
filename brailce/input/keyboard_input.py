@@ -69,6 +69,8 @@ CONTROL_KEY_MAP = {
     "backquote": EventType.LANGUAGE_TOGGLE,
     "f2": EventType.LANGUAGE_TOGGLE,
     "f3": EventType.CLEAR_PRESSED,
+    "f4": EventType.REPEAT_PRESSED,
+    "repeat": EventType.REPEAT_PRESSED,
     "delete": EventType.CLEAR_PRESSED,
     "f11": EventType.VOLUME_DOWN,
     "f12": EventType.VOLUME_UP,
@@ -276,16 +278,19 @@ class KeyboardInputDevice(InputDevice):
 
         self._dispatch_key_name(event.name or "")
 
-    def _dispatch_key_name(self, key_name: str) -> None:
+    def _dispatch_key_name(self, key_name: str, pressed_at: Optional[float] = None) -> None:
         """
         Convert a normalized key name (e.g. "a", "f1", "space", "ctrl+q")
         into the corresponding logical InputEvent and dispatch it.
 
         This is the single shared dispatch for every input path
         (keyboard-library hook, terminal stdin, and evdev USB reader).
+        pressed_at is when the key was really pressed, when the caller knows it
+        (evdev); key combos are timed with it.
         """
         if not self._running:
             return
+        press_time = pressed_at if pressed_at is not None else time.time()
 
         # ---- Control keys ----
         if key_name.lower() == "esc":
@@ -322,7 +327,7 @@ class KeyboardInputDevice(InputDevice):
             return
 
         if key_name.lower() == "space":
-            now = time.time()
+            now = press_time
             if now - self._last_backspace_time < 0.35:
                 self._last_backspace_time = 0.0
                 self._last_space_time = 0.0
@@ -335,7 +340,7 @@ class KeyboardInputDevice(InputDevice):
             return
 
         if key_name.lower() == "backspace":
-            now = time.time()
+            now = press_time
             if now - self._last_space_time < 0.35:
                 self._last_backspace_time = 0.0
                 self._last_space_time = 0.0

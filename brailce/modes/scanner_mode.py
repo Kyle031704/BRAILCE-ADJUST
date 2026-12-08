@@ -377,7 +377,9 @@ class ScannerMode(BaseMode):
             except Exception as loop_exc:
                 logger.warning("Preview loop iteration warning: %s", loop_exc)
 
-            time.sleep(0.06)
+            # Short pause only: sending the picture to the LCD already takes most of the
+            # frame time, and it lets other threads (status bar, voice) get the screen.
+            time.sleep(0.02)
 
     def _get_char_wav_path(self, ch: str, lang: str) -> Optional[str]:
         """Resolve path to pre-rendered char_<char>.wav in English or Filipino folder."""
@@ -1110,6 +1112,7 @@ class ScannerMode(BaseMode):
                 self.app.display.show_mode(self.mode_type)
                 self.app.display.show_status(get_string("SCANNER_READY", self._lang()))
 
+        self._set_camera_paused(False)
         self._preview_running = True
         if self._preview_thread is None or not self._preview_thread.is_alive():
             self._preview_thread = threading.Thread(target=self._preview_loop, daemon=True, name="scanner-preview")
@@ -1132,3 +1135,13 @@ class ScannerMode(BaseMode):
             self._detector_thread.join(timeout=0.2)
         if getattr(self.app, "display", None):
             self.app.display.close_camera_preview()
+        self._set_camera_paused(True)
+
+    def _set_camera_paused(self, paused: bool) -> None:
+        """The camera only reads frames while Scanner Mode is on screen."""
+        setter = getattr(getattr(self.app, "camera", None), "set_paused", None)
+        if callable(setter):
+            try:
+                setter(paused)
+            except Exception:
+                logger.debug("Camera pause/resume failed.", exc_info=True)

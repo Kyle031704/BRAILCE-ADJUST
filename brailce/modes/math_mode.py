@@ -218,6 +218,7 @@ class MathMode(BaseMode):
         removed = self.state.backspace_math()
         if self.app.display and removed:
             self.app.display.show_character("Backspace")
+            self.app.display.show_braille(" ", "No dots", "○\n○\n○")  # not the old key's dots
             self.app.display.show_text_buffer(self.state.math_buffer)
 
         if removed and self.app.speech and self.app.config.get("speech", "speak_deleted_character", default=True):
@@ -234,6 +235,7 @@ class MathMode(BaseMode):
         self.state.clear_math_buffer()
         if self.app.display:
             self.app.display.show_character(get_string("CLEARED", lang))
+            self.app.display.show_braille(" ", "No dots", "○\n○\n○")
             self.app.display.show_text_buffer("")
             self.app.display.show_status(get_string("MATH_CLEARED", lang))
 

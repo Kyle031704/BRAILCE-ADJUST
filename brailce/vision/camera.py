@@ -351,8 +351,23 @@ class UsbWebcamDevice(CameraDevice):
         self._reconnect_lock = threading.Lock()
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        # Paused outside Scanner Mode: reading and decoding 30 camera frames a second all
+        # day kept one CPU core busy (heat, battery) for a picture nobody was looking at.
+        self._paused = False
+        self._resumed_at: float = 0.0
 
         self._init_camera()
+
+    def set_paused(self, paused: bool) -> None:
+        """Stop (True) or restart (False) reading frames; the camera itself stays open,
+        so Scanner Mode shows a live picture again right away."""
+        paused = bool(paused)
+        if paused == self._paused:
+            return
+        self._paused = paused
+        if not paused:
+            self._resumed_at = time.monotonic()
+        logger.info("UsbWebcamDevice: frame reading %s.", "paused" if paused else "resumed")
 
     # A buffered frame older than this is treated as stale (camera unplugged / stream stalled).
     STALE_FRAME_S: float = 1.5
@@ -700,8 +715,19 @@ class UsbWebcamDevice(CameraDevice):
     def _capture_worker(self, gen: int = 0) -> None:
         """Continuously grab latest frame to guarantee zero latency and discard queued frames."""
         # Exit if a reconnect has started a newer reader (old one may have been stuck in read()).
+        was_paused = False
         while self._running and gen == getattr(self, "_reader_gen", gen):
             try:
+                if self._paused:
+                    was_paused = True
+                    time.sleep(0.1)
+                    continue
+                if was_paused:
+                    was_paused = False
+                    with self._cap_lock:  # throw away the frames queued before the pause
+                        if self._cap is not None and self._cap.isOpened():
+                            for _ in range(4):
+                                self._cap.grab()
                 with self._cap_lock:
                     cap = self._cap
                     if cap is None or not cap.isOpened():
@@ -729,7 +755,11 @@ class UsbWebcamDevice(CameraDevice):
         if not self._is_active:
             raise CameraNotConnectedError(self.init_error or "Camera not connected")
 
-        frame = self._get_frame(timeout=0.5)
+        if self._paused:
+            self.set_paused(False)
+        # Just resumed: the first fresh frame takes a little longer than usual
+        just_resumed = time.monotonic() - self._resumed_at < 3.0
+        frame = self._get_frame(timeout=2.5 if just_resumed else 0.5)
         if frame is not None:
             return frame
 

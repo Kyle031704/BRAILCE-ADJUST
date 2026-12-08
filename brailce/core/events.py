@@ -65,6 +65,7 @@ class EventType(Enum):
     LANGUAGE_TOGGLE = auto()
     VOLUME_UP = auto()
     VOLUME_DOWN = auto()
+    REPEAT_PRESSED = auto()   # Fn + Enter: say the last word / sentence again
     STOP_PRESSED = auto()
     # Safe shutdown request:
     # announce, clean up, then power the machine off
