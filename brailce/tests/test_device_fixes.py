@@ -110,6 +110,90 @@ class TestBatteryReading:
         assert mon.get_status().percentage == 45
 
 
+class HungGauge(FakeGauge):
+    """A gauge that answers nothing (not even a probe) until the I2C bus is freed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail = True
+
+    def read_byte(self, addr: int) -> int:
+        if self.fail or addr != 0x36:
+            raise OSError(121, "Remote I/O error")
+        return 0
+
+
+@pytest.fixture
+def pi_root(monkeypatch):
+    """Pretend to run as root on a Pi with pinctrl; record the pin commands. Nine SCL
+    pulses followed by the STOP free the fake gauge, as on the device."""
+    import brailce.power.rpi_power as rpi_power
+
+    gauge = HungGauge()
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(tuple(cmd[2:]))
+        pulses = sum(1 for c in calls if c == ("3", "op", "dl"))
+        if pulses >= 9 and ("2", "ip", "pu") in calls:
+            gauge.fail = False
+        return MagicMock(returncode=0)
+
+    monkeypatch.setattr(rpi_power.shutil, "which", lambda name: "/usr/bin/pinctrl")
+    monkeypatch.setattr(rpi_power.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(rpi_power.subprocess, "run", fake_run)
+
+    def open_bus(self):
+        self._bus = gauge
+        return True
+
+    monkeypatch.setattr(PiPowerMonitor, "_open_bus", open_bus)
+    clock = [1000.0]
+    monkeypatch.setattr(rpi_power.time, "monotonic", lambda: clock[0])
+    return gauge, calls, clock
+
+
+class TestGaugeBusRecovery:
+    def test_hung_gauge_at_start_is_freed_and_found(self, pi_root) -> None:
+        gauge, calls, clock = pi_root
+        mon = PiPowerMonitor()
+        assert mon._ups_type == "max17048"
+        assert calls.count(("3", "op", "dl")) == 9
+        assert calls[-2:] == [("2", "a3", "pu"), ("3", "a3", "pu")]  # pins back to I2C
+        assert mon.get_status().percentage == 45
+
+    def test_gauge_that_hangs_while_running_comes_back(self, pi_root) -> None:
+        gauge, calls, clock = pi_root
+        gauge.fail = False
+        mon = PiPowerMonitor()
+        assert mon.get_status().percentage == 45 and calls == []
+        gauge.fail = True  # hangs (e.g. after an under-voltage)
+        for _ in range(mon.MAX_READ_FAILURES + 1):
+            clock[0] += 5
+            mon.get_status()
+        assert calls, "bus recovery was not tried"
+        clock[0] += 5
+        assert mon.get_status().percentage == 45
+
+    def test_recovery_is_rate_limited(self, pi_root) -> None:
+        gauge, calls, clock = pi_root
+        mon = PiPowerMonitor()
+        gauge.fail = True
+        calls.clear()
+        mon._init_i2c()  # still hung, but recovery ran a moment ago
+        assert calls == []
+        clock[0] += mon.BUS_RECOVERY_INTERVAL_S
+        mon._init_i2c()
+        assert calls
+
+    def test_no_recovery_without_root(self, pi_root, monkeypatch) -> None:
+        import brailce.power.rpi_power as rpi_power
+        gauge, calls, clock = pi_root
+        monkeypatch.setattr(rpi_power.os, "geteuid", lambda: 1000, raising=False)
+        mon = PiPowerMonitor()
+        assert mon._ups_type is None and calls == []
+
+
 # ---------------------------------------------------------------------------
 # Keypad: Fn combos and real key-press times
 # ---------------------------------------------------------------------------

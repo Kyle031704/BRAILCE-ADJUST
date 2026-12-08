@@ -13,7 +13,11 @@ Supports:
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import statistics
+import subprocess
+import threading
 import time
 from collections import deque
 from typing import Deque, Optional
@@ -38,6 +42,14 @@ class PiPowerMonitor(PowerMonitor):
     # slower than that.
     MEDIAN_WINDOW = 5
     SLEW_SECONDS_PER_POINT = 20.0
+    # The fuel gauge can hang in the middle of an I2C transfer (seen on the device after
+    # an under-voltage): it then answers nothing, not even i2cdetect, and since it runs
+    # on the battery a reboot does not reset it. Nine clock pulses and a STOP on the
+    # header pins finish the stuck transfer (this brought 0x36 back on the device).
+    # Tried at most once per BUS_RECOVERY_INTERVAL_S, only as root with pinctrl.
+    BUS_RECOVERY_INTERVAL_S = 60.0
+    I2C_SDA_GPIO = 2
+    I2C_SCL_GPIO = 3
 
     def __init__(self) -> None:
         self._bus = None
@@ -48,6 +60,8 @@ class PiPowerMonitor(PowerMonitor):
         self._shown_time: float = 0.0
         self._last_good: Optional[PowerStatus] = None
         self._read_failures: int = 0
+        self._last_bus_recovery: Optional[float] = None
+        self._recovery_lock = threading.Lock()
         self._init_i2c()
 
     def _smooth(self, raw_pct: int, now: Optional[float] = None) -> int:
@@ -80,11 +94,83 @@ class PiPowerMonitor(PowerMonitor):
             return self._last_good
         if self._read_failures == self.MAX_READ_FAILURES + 1:
             logger.warning("UPS battery gauge stopped answering (%s).", what)
+        if self._read_failures > self.MAX_READ_FAILURES and self._recover_bus():
+            self._init_i2c()  # the next poll reads the gauge again if it is back
         return PowerStatus(percentage=None, is_charging=None, is_plugged_in=None,
                            status_text="UPS not answering")
 
-    def _init_i2c(self) -> None:
-        """Attempt to detect I2C battery management chips (INA219, MAX17048)."""
+    def _recover_bus(self) -> bool:
+        """Free a gauge that hangs the I2C bus: 9 SCL pulses, then STOP, then the pins go
+        back to I2C. Returns True when it was tried (rate-limited, root + pinctrl only)."""
+        pinctrl = shutil.which("pinctrl")
+        geteuid = getattr(os, "geteuid", None)
+        if pinctrl is None or geteuid is None or geteuid() != 0:
+            return False
+        if not self._recovery_lock.acquire(blocking=False):
+            return False  # the screen and the battery poller both read the gauge
+        try:
+            now = time.monotonic()
+            if self._last_bus_recovery is not None and                     now - self._last_bus_recovery < self.BUS_RECOVERY_INTERVAL_S:
+                return False
+            self._last_bus_recovery = now
+            self._free_bus(pinctrl)
+            return True
+        finally:
+            self._recovery_lock.release()
+
+    def _free_bus(self, pinctrl: str) -> None:
+        if self._bus is not None:
+            try:
+                self._bus.close()
+            except Exception:
+                pass
+            self._bus = None
+        sda, scl = str(self.I2C_SDA_GPIO), str(self.I2C_SCL_GPIO)
+
+        def pin(*args: str) -> None:
+            subprocess.run([pinctrl, "set", *args], capture_output=True, timeout=2, check=False)
+
+        logger.warning("UPS battery gauge not answering: freeing the I2C bus (9 clock pulses + STOP).")
+        try:
+            for _ in range(9):
+                pin(scl, "op", "dl")  # pull SCL low
+                pin(scl, "ip", "pu")  # let it go high (never driven high: open drain)
+            pin(sda, "op", "dl")      # STOP: SDA low -> high while SCL is high
+            pin(scl, "ip", "pu")
+            pin(sda, "ip", "pu")
+        except Exception as exc:
+            logger.debug("I2C bus recovery failed: %s", exc)
+        finally:
+            try:
+                pin(sda, "a3", "pu")  # back to SDA1 / SCL1
+                pin(scl, "a3", "pu")
+            except Exception as exc:
+                logger.warning("Could not give GPIO%s/%s back to I2C: %s", sda, scl, exc)
+
+    def _scan_i2c(self) -> bool:
+        """Look for a UPS gauge on the open bus. True when one answered."""
+        # Try INA219 addresses (0x41 Waveshare default, 0x42, 0x40, 0x43)
+        for addr in [0x41, 0x42, 0x40, 0x43]:
+            try:
+                self._bus.read_byte(addr)
+                self._ups_addr = addr
+                self._ups_type = "ina219"
+                logger.info("Detected UPS HAT (INA219) on I2C address 0x%02X", addr)
+                return True
+            except Exception:
+                pass
+
+        # Try MAX17048 (0x36)
+        try:
+            self._bus.read_byte(0x36)
+            self._ups_addr = 0x36
+            self._ups_type = "max17048"
+            logger.info("Detected UPS HAT (MAX17048) on I2C address 0x36")
+            return True
+        except Exception:
+            return False
+
+    def _open_bus(self) -> bool:
         if self._bus is not None:  # re-probe: release the previous handle first
             try:
                 self._bus.close()
@@ -94,28 +180,20 @@ class PiPowerMonitor(PowerMonitor):
         try:
             import smbus2
             self._bus = smbus2.SMBus(1)
-            # Try INA219 addresses (0x41 Waveshare default, 0x42, 0x40, 0x43)
-            for addr in [0x41, 0x42, 0x40, 0x43]:
-                try:
-                    self._bus.read_byte(addr)
-                    self._ups_addr = addr
-                    self._ups_type = "ina219"
-                    logger.info("Detected UPS HAT (INA219) on I2C address 0x%02X", addr)
-                    return
-                except Exception:
-                    pass
-
-            # Try MAX17048 (0x36)
-            try:
-                self._bus.read_byte(0x36)
-                self._ups_addr = 0x36
-                self._ups_type = "max17048"
-                logger.info("Detected UPS HAT (MAX17048) on I2C address 0x36")
-                return
-            except Exception:
-                pass
+            return True
         except Exception as exc:
             logger.debug("I2C power scan failed (smbus2 or I2C unavailable): %s", exc)
+            return False
+
+    def _init_i2c(self) -> None:
+        """Attempt to detect I2C battery management chips (INA219, MAX17048)."""
+        if not self._open_bus():
+            return
+        if self._scan_i2c():
+            return
+        # Nothing answered: the gauge may be hanging the bus. Free it and look once more.
+        if self._recover_bus() and self._open_bus() and self._scan_i2c():
+            logger.info("UPS battery gauge is back after freeing the I2C bus.")
 
     @property
     def driver_name(self) -> str:
