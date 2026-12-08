@@ -309,6 +309,19 @@ class TestDisplayAndStateUpdates:
         assert state.battery_percentage == 60
         assert state.battery_charging is True
 
+    def test_gauge_that_stops_answering_takes_the_number_off_screen(self) -> None:
+        """An old percentage must not stay on screen (looked like "not charging")."""
+        poller, monitor, display, _speech, state = make_poller()
+        monitor.set(66, True)
+        poller.poll_once()
+        monitor.set(None, False)
+        poller.poll_once()
+        poller.poll_once()
+        assert display.battery_calls == [(66, True), (None, False)]  # cleared once
+        monitor.set(67, True)
+        poller.poll_once()
+        assert display.battery_calls[-1] == (67, True)
+
     def test_no_data_poll_skips_display(self) -> None:
         poller, monitor, display, _speech, state = make_poller()
         monitor.set(None, False)

@@ -440,3 +440,17 @@ class TestILI9488BatchAndLock:
         assert lcd._image is before          # frame skipped, canvas untouched
         release.set()
         t.join()
+
+
+class TestLcdBatteryUnknown:
+    def test_gauge_lost_shows_dashes_and_stops_reading(self, lcd: ILI9488Display) -> None:
+        monitor = MagicMock()
+        lcd.set_power_monitor(monitor)
+        lcd.show_battery(66, True)
+        assert lcd._battery_known() and lcd._get_battery_info() == (66, True)
+        lcd.show_battery(None, False)
+        monitor.get_status.reset_mock()
+        assert lcd._battery_known() is False  # header shows "--", not the old 66%
+        monitor.get_status.assert_not_called()  # no gauge read on every screen update
+        lcd.show_battery(67, True)
+        assert lcd._get_battery_info() == (67, True)

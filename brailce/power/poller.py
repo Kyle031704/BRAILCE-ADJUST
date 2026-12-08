@@ -84,6 +84,7 @@ class BatteryPoller:
         self._critical_polls = max(1, int(critical_polls))
         self._critical_streak = 0
         self._critical_fired = False
+        self._display_has_value = False  # a percentage is on screen
 
     # ---- lifecycle ----
 
@@ -152,7 +153,15 @@ class BatteryPoller:
                 logger.debug("Could not mirror battery state into app state.")
 
         if pct is None:
-            # No real battery data: nothing to show or announce.
+            # No real battery data: nothing to announce. A percentage already on screen
+            # is taken off ("--"), so a gauge that stopped answering does not leave an
+            # old number there that never changes.
+            if self._display is not None and self._display_has_value:
+                try:
+                    self._display.show_battery(None, False)
+                    self._display_has_value = False
+                except Exception:
+                    logger.debug("Display battery indicator update failed.")
             return status
 
         # 0. Critical battery: shut down cleanly before the UPS cuts power.
@@ -162,6 +171,7 @@ class BatteryPoller:
         if self._display is not None:
             try:
                 self._display.show_battery(pct, charging)
+                self._display_has_value = True
             except Exception:
                 logger.debug("Display battery indicator update failed.")
 

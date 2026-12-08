@@ -234,6 +234,9 @@ class ILI9488Display(DisplayDevice):
         self._batch_depth = 0
         self._power_monitor: Optional[Any] = None
         self._battery_override: Optional[tuple[int, bool]] = None
+        # The poller reported "no data" (gauge not answering): show "--" without
+        # reading the gauge again on every screen update.
+        self._battery_unknown = False
         self._current_query: str = ""
         self._last_status_msg: str = "Ready"
         # Which screen layout is currently on the canvas ("input", "math_result", ...).
@@ -511,6 +514,8 @@ class ILI9488Display(DisplayDevice):
         if self._battery_override is not None:
             pct, charging = self._battery_override
             return max(0, min(100, int(pct))), bool(charging)
+        if self._battery_unknown:
+            return 0, False
         if self._power_monitor:
             try:
                 status = self._power_monitor.get_status()
@@ -525,6 +530,8 @@ class ILI9488Display(DisplayDevice):
         """True only when a real battery reading exists (poller value or monitor percentage)."""
         if self._battery_override is not None:
             return True
+        if self._battery_unknown:
+            return False
         if self._power_monitor:
             try:
                 return self._power_monitor.get_status().percentage is not None
@@ -539,9 +546,16 @@ class ILI9488Display(DisplayDevice):
         polled by the background battery poller. Small and non-intrusive:
         only the header band is redrawn.
         """
-        if not isinstance(percentage, int):
+        if percentage is None:  # gauge stopped answering: "--" instead of an old number
+            if self._battery_override is None and self._battery_unknown:
+                return
+            self._battery_override = None
+            self._battery_unknown = True
+        elif not isinstance(percentage, int):
             return
-        self._battery_override = (max(0, min(100, percentage)), bool(charging))
+        else:
+            self._battery_override = (max(0, min(100, percentage)), bool(charging))
+            self._battery_unknown = False
         if self._draw and self._current_mode is not None:
             self._draw_header(self._current_mode)
             self._flush_to_hardware()
