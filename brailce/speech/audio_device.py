@@ -310,8 +310,10 @@ class AudioDeviceCoordinator:
             keep = BluetoothAudio.keep_alive_seconds()
         except Exception:
             keep = 0.0
-        # Link kept open by bluez-alsa: only after a real pause. Not kept open: always.
-        return max(0.0, min(12.0, keep - 3.0)) if keep > 0 else 0.0
+        # Earbuds (AirPods) mute themselves soon after the sound stops, even while
+        # bluez-alsa keeps the link open, and then swallow a short clip completely.
+        # So the lead-in is left out only when sounds follow each other closely.
+        return 1.5 if keep > 0 else 0.0
 
     @classmethod
     def _bluetooth_file(cls, path: str) -> str:
