@@ -114,6 +114,8 @@ class BluetoothAudio:
         if changed:
             logger.info("Bluetooth audio: %s", f"using {mac}" if device else "headset gone, using the speaker")
         cls._device, cls._device_mac = device, mac
+        if changed and not device:
+            BluetoothStream.close()
         if changed and device:
             cls._full_volume()
         return device
@@ -295,4 +297,217 @@ class BluetoothAudio:
                 if mac and cls._is_audio(cls._info(mac)):
                     _run(["bluetoothctl", "disconnect", mac], timeout=10.0)
             cls._device, cls._device_mac = None, None
+            BluetoothStream.close()
             return True
+
+
+def _load_pcm(wav_path: str, rate: int) -> Optional[bytes]:
+    """The WAV as 16-bit stereo at ``rate`` (what the headset stream carries), or None."""
+    import wave
+
+    import numpy as np
+    try:
+        with wave.open(wav_path, "rb") as w:
+            if w.getsampwidth() != 2:
+                return None
+            channels, src_rate = w.getnchannels(), w.getframerate()
+            data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        if channels > 1:
+            data = data[: data.size - data.size % channels].reshape(-1, channels)
+            left, right = data[:, 0], data[:, 1]
+        else:
+            left = right = data
+        if src_rate != rate and left.size:
+            n = int(round(left.size * rate / src_rate))
+            x = np.linspace(0.0, left.size - 1, n)
+            idx = np.arange(left.size)
+            new_left = np.interp(x, idx, left)
+            new_right = new_left if right is left else np.interp(x, idx, right)
+            left, right = new_left.astype(np.int16), new_right.astype(np.int16)
+        out = np.empty(left.size * 2, dtype=np.int16)
+        out[0::2], out[1::2] = left, right
+        return out.tobytes()
+    except Exception as exc:
+        logger.debug("Could not read %s for Bluetooth: %s", wav_path, exc)
+        return None
+
+
+class _Job:
+    def __init__(self, data: bytes, owner: str) -> None:
+        self.data, self.owner, self.pos = data, owner, 0
+        self.done = threading.Event()
+        self.interrupted = False
+        self.failed = False
+
+
+class BluetoothStream:
+    """
+    One sound stream to the headset that stays open while it is in use.
+
+    Playing each recording with its own ``aplay`` does not work on earbuds such as
+    AirPods: the link is opened and closed around every sound, and the earbuds, which
+    play about half a second late, throw away what they had not played yet when it
+    closes. A short sound (one letter) is then never heard at all.
+
+    Here one ``aplay`` reads raw sound from a pipe and stays open. A thread feeds it
+    without a break: the recording being played, and silence in between, so the
+    earbuds never switch off between letters. After IDLE_CLOSE_S without any sound the
+    stream is closed to save the batteries; the next sound opens it again and waits
+    START_SILENCE_S so its start is not lost.
+    """
+
+    RATE = 44100
+    CHUNK_BYTES = 882 * 4            # 20 ms of 16-bit stereo
+    START_SILENCE_S = 0.9
+    IDLE_CLOSE_S = 120.0
+    RETRY_AFTER_S = 5.0
+
+    _lock = threading.Lock()
+    _proc: Optional[subprocess.Popen] = None
+    _device: Optional[str] = None
+    _job: Optional[_Job] = None
+    _started_at = 0.0
+    _last_sound = 0.0
+    _failed_at = 0.0
+    last_error = ""
+
+    @classmethod
+    def _open(cls, device: str) -> bool:
+        """Start aplay and the feeding thread (call with _lock held)."""
+        try:
+            proc = subprocess.Popen(
+                ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(cls.RATE),
+                 "-c", "2", "--buffer-time=150000", "-"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, bufsize=0)
+        except Exception as exc:
+            cls.last_error = str(exc)
+            cls._failed_at = time.monotonic()
+            return False
+        try:  # a small pipe: a sound starts, and stops, without a long delay
+            import fcntl
+            fcntl.fcntl(proc.stdin.fileno(), 1031, 16384)  # F_SETPIPE_SZ
+        except Exception:
+            pass
+        cls._proc, cls._device = proc, device
+        cls._started_at = cls._last_sound = time.monotonic()
+        threading.Thread(target=cls._feed, args=(proc,), name="brailce-bt-stream", daemon=True).start()
+        logger.info("Bluetooth stream to %s opened.", device)
+        return True
+
+    @classmethod
+    def _feed(cls, proc: subprocess.Popen) -> None:
+        silence = bytes(cls.CHUNK_BYTES)
+        reason = "closed"
+        while True:
+            with cls._lock:
+                if cls._proc is not proc:
+                    break
+                job = cls._job
+                if job is not None:
+                    data = job.data[job.pos: job.pos + cls.CHUNK_BYTES]
+                    job.pos += cls.CHUNK_BYTES
+                    cls._last_sound = time.monotonic()
+                    if job.pos >= len(job.data):
+                        cls._job = None
+                        job.done.set()
+                    if not data:
+                        continue
+                else:
+                    data = silence
+                    if time.monotonic() - cls._last_sound > cls.IDLE_CLOSE_S:
+                        cls._proc = None
+                        reason = "closed after a quiet time"
+                        break
+            try:
+                proc.stdin.write(data)
+            except Exception:
+                reason = "stopped (headset gone?)"
+                with cls._lock:
+                    if cls._proc is proc:
+                        cls._proc = None
+                        cls._failed_at = time.monotonic()
+                        job = cls._job
+                        if job is not None:
+                            cls._job = None
+                            job.failed = True
+                            job.done.set()
+                break
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+            if err:
+                cls.last_error = err[-300:]
+        except Exception:
+            pass
+        logger.info("Bluetooth stream %s. %s", reason, cls.last_error if "gone" in reason else "")
+
+    @classmethod
+    def play(cls, device: str, wav_path: str, owner: str = "audio", timeout: float = 15.0) -> Optional[bool]:
+        """Play the WAV on the headset and return when it has been sent: True = played,
+        False = the headset did not take it (play it on the speaker), None = stopped by
+        interrupt()."""
+        data = _load_pcm(wav_path, cls.RATE)
+        if not data:
+            return False
+        with cls._lock:
+            if cls._proc is not None and (cls._device != device or cls._proc.poll() is not None):
+                cls._proc = None  # other headset / aplay ended: the feeding thread stops
+            if cls._proc is None:
+                if time.monotonic() - cls._failed_at < cls.RETRY_AFTER_S:
+                    return False
+                if not cls._open(device):
+                    return False
+            wait = cls.START_SILENCE_S - (time.monotonic() - cls._started_at)
+        if wait > 0:
+            time.sleep(wait)  # the feeding thread sends silence meanwhile
+        job = _Job(data, owner)
+        with cls._lock:
+            if cls._proc is None:
+                return False
+            cls._job = job
+        if not job.done.wait(timeout + len(data) / (cls.RATE * 4.0)):
+            with cls._lock:
+                if cls._job is job:
+                    cls._job = None
+            cls.last_error = "the headset stopped taking sound"
+            cls.close()
+            return False
+        if job.interrupted:
+            return None
+        return not job.failed
+
+    @classmethod
+    def interrupt(cls, owner: Optional[str] = None) -> bool:
+        """Stop the sound being played (the stream stays open)."""
+        with cls._lock:
+            job = cls._job
+            if job is None or (owner is not None and job.owner != owner):
+                return False
+            cls._job = None
+            job.interrupted = True
+            job.done.set()
+            return True
+
+    @classmethod
+    def close(cls) -> None:
+        with cls._lock:
+            proc, cls._proc = cls._proc, None
+            job, cls._job = cls._job, None
+            if job is not None:
+                job.failed = True
+                job.done.set()
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass

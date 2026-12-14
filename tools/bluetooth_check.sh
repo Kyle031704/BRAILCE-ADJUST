@@ -83,7 +83,14 @@ with wave.open(sys.argv[1], "wb") as w:
         frames += struct.pack("<hh", v, v)
     w.writeframes(bytes(frames))
 PY
-    systemctl is-active --quiet brailce && echo "(Brailce keeps running; do not press keys during the tone.)"
+    # Brailce keeps the headset's sound channel open, so it is stopped for the tone
+    WAS_RUNNING=0
+    if systemctl is-active --quiet brailce; then
+        WAS_RUNNING=1
+        echo "(Brailce is stopped for the test and started again afterwards.)"
+        systemctl stop brailce
+        sleep 2
+    fi
     for mac in $PCMS; do
         echo "Playing a 3-second tone to $mac ..."
         if aplay -D "bluealsa:DEV=${mac},PROFILE=a2dp" "$TONE"; then
@@ -95,6 +102,7 @@ PY
         fi
     done
     rm -f "$TONE"
+    [ "$WAS_RUNNING" = 1 ] && systemctl start brailce
 fi
 
 echo ""

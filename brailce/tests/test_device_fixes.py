@@ -487,6 +487,9 @@ class TestBluetooth:
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(AudioDeviceCoordinator, "_run_aplay",
                             classmethod(lambda cls, cmd, owner, timeout, errors=None: made.append(cmd) or True))
+        import brailce.audio.bluetooth as bt
+        monkeypatch.setattr(bt.BluetoothStream, "play", classmethod(
+            lambda cls, dev, path, owner="a", timeout=15.0: made.append(["aplay", "-D", dev]) or True))
         monkeypatch.setattr(audio_device, "_playback_cards", lambda: ("1", "2"))
         monkeypatch.setattr(BluetoothAudio, "_device", "bluealsa:DEV=AA:BB:CC:11:22:33,PROFILE=a2dp")
         assert AudioDeviceCoordinator.play_wav_file(str(wav))
@@ -503,6 +506,9 @@ class TestBluetooth:
 
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(AudioDeviceCoordinator, "_run_aplay", classmethod(fake))
+        import brailce.audio.bluetooth as bt
+        monkeypatch.setattr(bt.BluetoothStream, "play", classmethod(
+            lambda cls, dev, path, owner="a", timeout=15.0: (made.append(["bluealsa"]), False)[1]))
         monkeypatch.setattr(audio_device, "_playback_cards", lambda: ("1", None))
         monkeypatch.setattr(BluetoothAudio, "_device", "bluealsa:DEV=AA:BB:CC:11:22:33,PROFILE=a2dp")
         assert AudioDeviceCoordinator.play_wav_file(str(wav))
@@ -576,31 +582,60 @@ class TestInterruptAndBluetooth:
         assert result == [False]
         assert len(procs) == 1  # not started again on another output
 
-    def test_lead_in_copy_starts_with_silence(self, tmp_path) -> None:
+    def test_stream_plays_clips_and_silence_through_one_aplay(self, monkeypatch, tmp_path) -> None:
+        import threading
         import wave
+        import brailce.audio.bluetooth as bt
         src = tmp_path / "s.wav"
         with wave.open(str(src), "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
-            w.writeframes(b"\x10\x20" * 2205)
-        out = audio_device._with_lead_in(str(src), 500)
-        with wave.open(out, "rb") as w:
-            assert w.getframerate() == 22050 and w.getnchannels() == 1
-            assert w.getnframes() == 2205 + 11025
-            assert w.readframes(11025) == bytes(22050)
-            assert w.readframes(1) == b"\x10\x20"
+            w.writeframes(b"\x10\x20" * 2205)  # 0.1 s
 
-    def test_lead_in_only_after_a_quiet_time(self, monkeypatch, tmp_path) -> None:
-        import time
-        import wave
-        src = tmp_path / "s.wav"
-        with wave.open(str(src), "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
-            w.writeframes(b"\x10\x20" * 100)
-        monkeypatch.setattr(AudioDeviceCoordinator, "BT_IDLE_S", 10.0)
-        monkeypatch.setattr(AudioDeviceCoordinator, "_bt_last_end", time.monotonic())
-        assert AudioDeviceCoordinator._bluetooth_file(str(src)) == str(src)
-        monkeypatch.setattr(AudioDeviceCoordinator, "_bt_last_end", time.monotonic() - 60)
-        assert AudioDeviceCoordinator._bluetooth_file(str(src)) != str(src)
+        class Pipe:
+            def __init__(self):
+                self.data = bytearray()
+            def write(self, b):
+                self.data += b
+                threading.Event().wait(0.001)
+            def fileno(self):
+                raise OSError
+            def close(self):
+                pass
+            def read(self):
+                return b""
+
+        class Proc:
+            def __init__(self):
+                self.stdin, self.stderr = Pipe(), Pipe()
+            def poll(self):
+                return None
+            def wait(self, timeout=None):
+                return 0
+            def terminate(self):
+                pass
+
+        opened = []
+        monkeypatch.setattr(bt.subprocess, "Popen", lambda *a, **k: opened.append(Proc()) or opened[-1])
+        monkeypatch.setattr(bt.BluetoothStream, "START_SILENCE_S", 0.05)
+        try:
+            assert bt.BluetoothStream.play("bluealsa:X", str(src), "t", 5) is True
+            assert bt.BluetoothStream.play("bluealsa:X", str(src), "t", 5) is True
+        finally:
+            bt.BluetoothStream.close()
+        assert len(opened) == 1  # one stream for both sounds
+        sent = bytes(opened[0].stdin.data)
+        assert sent.startswith(bytes(882 * 4))  # silence first
+        # 22050 Hz mono became 44100 Hz stereo: twice the frames, 4 bytes each
+        assert sent.count(b"\x10\x20\x10\x20") >= 2 * 4000
+
+    def test_stream_interrupt_returns_none(self, monkeypatch) -> None:
+        import threading
+        import brailce.audio.bluetooth as bt
+        job = bt._Job(b"\0" * 100, "filipino")
+        monkeypatch.setattr(bt.BluetoothStream, "_job", job)
+        assert bt.BluetoothStream.interrupt("piper") is False
+        assert bt.BluetoothStream.interrupt("filipino") is True
+        assert job.interrupted and job.done.is_set()
 
     @pytest.mark.parametrize("info,expected", [
         ("Device AA\n\tName: X\n\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)", True),

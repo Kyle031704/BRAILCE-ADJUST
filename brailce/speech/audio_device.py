@@ -82,38 +82,6 @@ def _find_bluetooth_audio_device() -> Optional[str]:
         return None
 
 
-def _with_lead_in(path: str, lead_ms: int) -> Optional[str]:
-    """A cached copy of the WAV at ``path`` that starts with ``lead_ms`` of silence
-    (same format), or None when it cannot be made."""
-    import hashlib
-    import wave
-    try:
-        st = os.stat(path)
-        key = f"{os.path.abspath(path)}|{st.st_mtime_ns}|{st.st_size}|{lead_ms}"
-        folder = os.path.join(tempfile.gettempdir(), "brailce_bt")
-        os.makedirs(folder, exist_ok=True)
-        out = os.path.join(folder, hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".wav")
-        if os.path.isfile(out):
-            return out
-        with wave.open(path, "rb") as src:
-            params = src.getparams()
-            frames = src.readframes(src.getnframes())
-        silence = bytes(int(params.framerate * lead_ms / 1000) * params.sampwidth * params.nchannels)
-        if params.sampwidth == 1:  # 8-bit WAV is unsigned: silence is 0x80
-            silence = b"\x80" * len(silence)
-        tmp = f"{out}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with wave.open(tmp, "wb") as dst:
-            dst.setnchannels(params.nchannels)
-            dst.setsampwidth(params.sampwidth)
-            dst.setframerate(params.framerate)
-            dst.writeframes(silence + frames)
-        os.replace(tmp, out)
-        return out
-    except Exception as exc:
-        logger.debug("Lead-in copy failed for %s: %s", path, exc)
-        return None
-
-
 def _find_best_alsa_device() -> Optional[str]:
     """Best hardware playback device: plugged-in USB headphones/speaker first
     (when preferred), else the I2S DAC (MAX98357A), else any USB card."""
@@ -160,13 +128,6 @@ class AudioDeviceCoordinator:
     _active_process: Optional[subprocess.Popen] = None
     _active_owner: Optional[str] = None
 
-    # Bluetooth: a headset that has been silent for a while takes a moment to start
-    # playing again and swallows the start of the sound (a single letter completely).
-    # After BT_IDLE_S without sound the next clip therefore starts with BT_LEAD_IN_MS
-    # of silence. None = work the idle time out from the bluez-alsa keep-alive setting.
-    BT_LEAD_IN_MS: int = 700
-    BT_IDLE_S: Optional[float] = None
-    _bt_last_end: float = 0.0
     _bt_last_warning: float = 0.0
 
     @classmethod
@@ -222,6 +183,11 @@ class AudioDeviceCoordinator:
         again on another output). Gives the hardware a moment to reset the I2S DMA
         buffer cleanly. Does not wait for the playback lock.
         """
+        try:  # the Bluetooth stream has no process of its own for each sound
+            from brailce.audio.bluetooth import BluetoothStream
+            BluetoothStream.interrupt(target_owner)
+        except Exception:
+            pass
         with cls._state_lock:
             proc = cls._active_process
             if proc is None or (target_owner is not None and cls._active_owner != target_owner):
@@ -301,28 +267,6 @@ class AudioDeviceCoordinator:
     # ---- Bluetooth helpers ----
 
     @classmethod
-    def _bluetooth_idle_limit(cls) -> float:
-        """Seconds of silence after which the headset needs the lead-in again."""
-        if cls.BT_IDLE_S is not None:
-            return float(cls.BT_IDLE_S)
-        try:
-            from brailce.audio.bluetooth import BluetoothAudio
-            keep = BluetoothAudio.keep_alive_seconds()
-        except Exception:
-            keep = 0.0
-        # Earbuds (AirPods) mute themselves soon after the sound stops, even while
-        # bluez-alsa keeps the link open, and then swallow a short clip completely.
-        # So the lead-in is left out only when sounds follow each other closely.
-        return 1.5 if keep > 0 else 0.0
-
-    @classmethod
-    def _bluetooth_file(cls, path: str) -> str:
-        """``path``, or a copy that starts with silence when the headset has been quiet."""
-        if cls.BT_LEAD_IN_MS <= 0 or time.monotonic() - cls._bt_last_end <= cls._bluetooth_idle_limit():
-            return path
-        return _with_lead_in(path, cls.BT_LEAD_IN_MS) or path
-
-    @classmethod
     def _bluetooth_failed(cls, device: str, errors: list) -> None:
         """Say in the log why the headset did not play (at most once a minute)."""
         now = time.monotonic()
@@ -365,31 +309,28 @@ class AudioDeviceCoordinator:
                 is_bt = ext_dev is bt_dev
                 one_off = os.path.abspath(wav_path).startswith(os.path.abspath(tempfile.gettempdir()))
                 ext_path = SpeakerMaster.mastered_path(wav_path, boost=False)
-                made = [ext_path] if ext_path != wav_path else []
-                errors: Optional[list] = [] if is_bt else None
+                errors: list = []
                 try:
                     with cls._lock:
-                        play_path = ext_path
                         if is_bt:
-                            play_path = cls._bluetooth_file(ext_path)
-                            if play_path != ext_path:
-                                made.append(play_path)
-                        cmd = ["aplay", "-D", ext_dev, "-q", play_path]
-                        result = (cls._run_aplay(cmd, owner, timeout, errors) if is_bt
-                                  else cls._run_aplay(cmd, owner, timeout))
-                        if is_bt and result is not False:
-                            cls._bt_last_end = time.monotonic()
+                            # One stream that stays open (see BluetoothStream): earbuds
+                            # lose short sounds when every clip opens its own link.
+                            from brailce.audio.bluetooth import BluetoothStream
+                            result = BluetoothStream.play(ext_dev, ext_path, owner, timeout)
+                            if result is False:
+                                errors.append(BluetoothStream.last_error)
+                        else:
+                            result = cls._run_aplay(["aplay", "-D", ext_dev, "-q", ext_path], owner, timeout)
                     if result is None:
                         return False  # stopped on purpose: not again on the speaker
                     if result:
                         return True
                 finally:
-                    if one_off:  # one-off live TTS file: do not keep its copies
-                        for path in made:
-                            try:
-                                os.remove(path)
-                            except OSError:
-                                pass
+                    if one_off and ext_path != wav_path:  # one-off live TTS file: no copy kept
+                        try:
+                            os.remove(ext_path)
+                        except OSError:
+                            pass
                 if is_bt:
                     cls._bluetooth_failed(ext_dev, errors or [])
                 logger.debug("Playback on %s failed; trying the next output.", ext_dev)
