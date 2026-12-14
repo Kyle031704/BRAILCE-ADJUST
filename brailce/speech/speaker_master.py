@@ -28,6 +28,7 @@ import hashlib
 import logging
 import math
 import os
+import sys
 import tempfile
 import wave
 from typing import Optional, Tuple
@@ -211,6 +212,15 @@ def level_to_db(level: int) -> float:
     return (level - DEFAULT_LEVEL) / 10.0 * VOLUME_STEP_DB
 
 
+def _default_cache_dir() -> str:
+    """Where mastered copies are kept. In the home folder, so they survive a restart
+    of the device (/tmp is emptied at every start, and is memory on newer systems)."""
+    home = os.path.expanduser("~")
+    if sys.platform != "win32" and os.path.isdir(home) and os.access(home, os.W_OK):
+        return os.path.join(home, ".cache", "brailce_loud")
+    return os.path.join(tempfile.gettempdir(), "brailce_loud")
+
+
 class SpeakerMaster:
     """Process-wide loudness setting + on-disk cache of mastered WAVs."""
 
@@ -227,7 +237,7 @@ class SpeakerMaster:
         if new == cls.volume_db:
             return
         cls.volume_db = new
-        base = cls.cache_dir or os.path.join(tempfile.gettempdir(), "brailce_loud")
+        base = cls.cache_dir or _default_cache_dir()
 
         def _prune() -> None:
             import glob
@@ -258,7 +268,7 @@ class SpeakerMaster:
         cls.boost_db = max(0.0, min(15.0, float(boost_db)))
         cls.ceiling = max(8000.0, min(32000.0, float(ceiling)))
         cls.hpf_hz = max(0.0, float(hpf_hz))
-        cls.cache_dir = cache_dir or os.path.join(tempfile.gettempdir(), "brailce_loud")
+        cls.cache_dir = cache_dir or _default_cache_dir()
         if cls.boost_db > 0:
             logger.info("Speaker loudness: +%.1f dB, ceiling %d, high-pass %d Hz.",
                         cls.boost_db, int(cls.ceiling), int(cls.hpf_hz))
@@ -280,7 +290,7 @@ class SpeakerMaster:
             hpf = cls.hpf_hz if boost else 0.0
             key = f"v3|{os.path.abspath(src)}|{st.st_mtime_ns}|{st.st_size}|{boost_db}|{cls.ceiling}|{hpf}|{vol}"
             name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".wav"
-            folder = cls._dir_for(vol, cls.cache_dir or os.path.join(tempfile.gettempdir(), "brailce_loud"))
+            folder = cls._dir_for(vol, cls.cache_dir or _default_cache_dir())
             os.makedirs(folder, exist_ok=True)
             dst = os.path.join(folder, name)
             if not os.path.isfile(dst):
@@ -292,13 +302,25 @@ class SpeakerMaster:
 
     @classmethod
     def warm_cache(cls, root: str) -> int:
-        """Pre-master every bank WAV under root (run in a background thread)."""
+        """Pre-master the keystroke recordings (letters, digits, signs) under root, in a
+        background thread, so the first press of each key is not late.
+
+        Only those: every other recording is mastered the first time it is played and
+        then kept. Mastering the whole bank (9000+ files) at every start kept one
+        processor core at 100% for many minutes - the device ran hot and slow, and the
+        battery drained."""
         if not cls.active() or not os.path.isdir(root):
             return 0
+        import time
+        started = time.monotonic()
         n = 0
         for dirpath, _, files in os.walk(root):
+            in_characters = os.path.basename(dirpath).lower() == "characters"
             for f in files:
-                if f.lower().endswith(".wav"):
+                low = f.lower()
+                if low.endswith(".wav") and (in_characters or low.startswith("char_")):
                     cls.mastered_path(os.path.join(dirpath, f))
                     n += 1
+                    time.sleep(0.005)  # leave the processor to the keys and the voice
+        logger.info("Loudness cache: %d keystroke recordings ready in %.1f s.", n, time.monotonic() - started)
         return n
