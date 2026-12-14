@@ -108,6 +108,31 @@ def _thread_dump() -> str:
     return out.getvalue()
 
 
+def log_threads(*_args: Any) -> None:
+    """Write what every thread is doing to the log, with the thread numbers that
+    ``top -H`` shows (to find a thread that keeps the processor busy):
+        sudo kill -USR1 $(systemctl show -p MainPID --value brailce.service)"""
+    try:
+        ids = {t.ident: (t.name, getattr(t, "native_id", "?")) for t in threading.enumerate()}
+        out = io.StringIO()
+        for ident, frame in sys._current_frames().items():
+            name, tid = ids.get(ident, (str(ident), "?"))
+            out.write(f"\n--- thread {name} (TID {tid}) ---\n")
+            out.write("".join(traceback.format_stack(frame)[-6:]))
+        logger.warning("THREADS:%s", out.getvalue())
+    except Exception:
+        logger.debug("Thread list failed.", exc_info=True)
+
+
+def install_thread_dump_signal() -> None:
+    """SIGUSR1 = log_threads() (main thread only; not on Windows)."""
+    try:
+        import signal
+        signal.signal(signal.SIGUSR1, log_threads)
+    except Exception:
+        pass
+
+
 class HangWatchdog:
     """Watches the app's key handling; see the module docstring."""
 

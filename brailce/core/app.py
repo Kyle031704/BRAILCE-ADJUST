@@ -351,6 +351,11 @@ class BrailceApp:
 
         # Register signal handlers for graceful shutdown
         signal.signal(signal.SIGINT, self._signal_handler)
+        try:  # "kill -USR1 <pid>": what every thread is doing goes to the log
+            from brailce.core.watchdog import install_thread_dump_signal
+            install_thread_dump_signal()
+        except Exception:
+            logger.debug("Thread dump signal not installed.", exc_info=True)
 
         try:
             self.input_device.start()
