@@ -301,39 +301,43 @@ class AudioDeviceCoordinator:
         # Bluetooth headphones connected, or USB headphones / speaker plugged in: play
         # the original file there first (Bluetooth before USB).
         if sys.platform != "win32":
-            bt_dev = _find_bluetooth_audio_device()
-            for ext_dev in (bt_dev, _find_usb_audio_device()):
-                if not ext_dev:
-                    continue
-                from brailce.speech.speaker_master import SpeakerMaster
-                is_bt = ext_dev is bt_dev
-                one_off = os.path.abspath(wav_path).startswith(os.path.abspath(tempfile.gettempdir()))
-                ext_path = SpeakerMaster.mastered_path(wav_path, boost=False)
-                errors: list = []
-                try:
-                    with cls._lock:
-                        if is_bt:
-                            # One stream that stays open (see BluetoothStream): earbuds
-                            # lose short sounds when every clip opens its own link.
-                            from brailce.audio.bluetooth import BluetoothStream
-                            result = BluetoothStream.play(ext_dev, ext_path, owner, timeout)
-                            if result is False:
-                                errors.append(BluetoothStream.last_error)
-                        else:
-                            result = cls._run_aplay(["aplay", "-D", ext_dev, "-q", ext_path], owner, timeout)
-                    if result is None:
-                        return False  # stopped on purpose: not again on the speaker
-                    if result:
-                        return True
-                finally:
-                    if one_off and ext_path != wav_path:  # one-off live TTS file: no copy kept
-                        try:
-                            os.remove(ext_path)
-                        except OSError:
-                            pass
-                if is_bt:
-                    cls._bluetooth_failed(ext_dev, errors or [])
-                logger.debug("Playback on %s failed; trying the next output.", ext_dev)
+            # The output is chosen only when it is this sound's turn (the lock): a sound
+            # that waited for another one must not go to the speaker because the
+            # headset was not connected yet when it was asked for.
+            with cls._lock:
+                bt_dev = _find_bluetooth_audio_device()
+                for ext_dev in (bt_dev, _find_usb_audio_device()):
+                    if not ext_dev:
+                        continue
+                    from brailce.speech.speaker_master import SpeakerMaster
+                    is_bt = ext_dev is bt_dev
+                    one_off = os.path.abspath(wav_path).startswith(os.path.abspath(tempfile.gettempdir()))
+                    ext_path = SpeakerMaster.mastered_path(wav_path, boost=False)
+                    errors: list = []
+                    try:
+                        with cls._lock:
+                            if is_bt:
+                                # One stream that stays open (see BluetoothStream): earbuds
+                                # lose short sounds when every clip opens its own link.
+                                from brailce.audio.bluetooth import BluetoothStream
+                                result = BluetoothStream.play(ext_dev, ext_path, owner, timeout)
+                                if result is False:
+                                    errors.append(BluetoothStream.last_error)
+                            else:
+                                result = cls._run_aplay(["aplay", "-D", ext_dev, "-q", ext_path], owner, timeout)
+                        if result is None:
+                            return False  # stopped on purpose: not again on the speaker
+                        if result:
+                            return True
+                    finally:
+                        if one_off and ext_path != wav_path:  # one-off live TTS file: no copy kept
+                            try:
+                                os.remove(ext_path)
+                            except OSError:
+                                pass
+                    if is_bt:
+                        cls._bluetooth_failed(ext_dev, errors or [])
+                    logger.debug("Playback on %s failed; trying the next output.", ext_dev)
 
         # Optional loudness mastering (speech.loudness_boost_db > 0): play a mastered
         # COPY of the file, still passed whole to aplay. Off (0 dB) = original file.
