@@ -66,6 +66,11 @@ class BluetoothAudio:
     # ("no_sound" = the headset is connected to the Pi but bluez-alsa has no sound
     # channel to it, e.g. the desktop sound server took the headset).
     last_problem: str = ""
+    # Volume changed on the headset itself (its buttons / touch control): called with
+    # the new volume in percent, so the app can show and say it.
+    volume_listener = None
+    VOLUME_POLL_SECONDS = 1.0
+    _volume: Optional[int] = None
 
     # ---- availability ----
 
@@ -116,9 +121,38 @@ class BluetoothAudio:
         cls._device, cls._device_mac = device, mac
         if changed and not device:
             BluetoothStream.close()
+        if changed:
+            cls._volume = None  # the next reading is the starting point, not a change
         if changed and device:
             cls._full_volume()
         return device
+
+    @staticmethod
+    def _read_volume() -> Optional[int]:
+        """The headset's own volume in percent, as bluez-alsa knows it (None = unknown)."""
+        out = _run(["amixer", "-D", "bluealsa", "scontents"], timeout=4.0)
+        for block in re.split(r"(?m)^(?=Simple mixer control)", out):
+            first = block.split("\n", 1)[0].lower()
+            if "a2dp" not in first:
+                continue
+            m = re.search(r"Playback\s+\d+\s+\[(\d+)%\]", block)
+            if m:
+                return int(m.group(1))
+        return None
+
+    @classmethod
+    def _check_volume(cls) -> None:
+        """Tell the listener when the volume was changed on the headset."""
+        volume = cls._read_volume()
+        if volume is None:
+            return
+        previous, cls._volume = cls._volume, volume
+        if previous is not None and volume != previous and cls.volume_listener:
+            logger.info("Bluetooth headset volume: %d%%", volume)
+            try:
+                cls.volume_listener(volume)
+            except Exception:
+                logger.debug("Bluetooth volume listener failed.", exc_info=True)
 
     @staticmethod
     def _full_volume() -> None:
@@ -141,12 +175,17 @@ class BluetoothAudio:
         cls._monitor_stop.clear()
 
         def _loop() -> None:
+            last_refresh = 0.0
             while not cls._monitor_stop.is_set():
                 try:
-                    cls.refresh()
+                    if time.monotonic() - last_refresh >= cls.POLL_SECONDS:
+                        last_refresh = time.monotonic()
+                        cls.refresh()
+                    if cls._device:
+                        cls._check_volume()
                 except Exception:
                     logger.debug("Bluetooth monitor error.", exc_info=True)
-                cls._monitor_stop.wait(cls.POLL_SECONDS)
+                cls._monitor_stop.wait(cls.VOLUME_POLL_SECONDS if cls._device else cls.POLL_SECONDS)
 
         cls._monitor = threading.Thread(target=_loop, name="brailce-bluetooth", daemon=True)
         cls._monitor.start()

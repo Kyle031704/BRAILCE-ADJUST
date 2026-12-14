@@ -297,6 +297,7 @@ class BrailceApp:
         try:
             from brailce.audio.bluetooth import BluetoothAudio
             if bool(self.config.get("speech", "bluetooth_audio", default=True)):
+                BluetoothAudio.volume_listener = self._on_headset_volume
                 BluetoothAudio.start_monitor()
         except Exception:
             logger.debug("Bluetooth audio monitor could not start.", exc_info=True)
@@ -583,6 +584,22 @@ class BrailceApp:
                 logger.exception("Bluetooth command failed.")
 
         threading.Thread(target=worker, name="brailce-bluetooth-cmd", daemon=True).start()
+
+    def _on_headset_volume(self, percent: int) -> None:
+        """The volume was changed on the Bluetooth headset itself: show and say it."""
+        from brailce.i18n.strings import get_string
+        lang = self.state.language
+        try:
+            if self.display:
+                show_volume = getattr(self.display, "show_volume", None)
+                if callable(show_volume):
+                    show_volume(percent, get_string("BT_VOLUME_LABEL", lang))
+                else:
+                    self.display.show_status(get_string("BT_VOLUME_ANNOUNCE", lang, vol=percent))
+            if self.speech:
+                self.speech.speak_text(get_string("BT_VOLUME_ANNOUNCE", lang, vol=percent), interrupt=True)
+        except Exception:
+            logger.debug("Headset volume message failed.", exc_info=True)
 
     # ---- Volume (Fn + "+" / Fn + "-") ----
 

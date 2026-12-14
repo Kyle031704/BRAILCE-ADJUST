@@ -658,3 +658,19 @@ class TestInterruptAndBluetooth:
         assert BluetoothAudio._link("AA:BB:CC:DD:EE:FF", 1.0) is False
         assert BluetoothAudio.last_problem == "no_sound"
         assert ["bluetoothctl", "disconnect", "AA:BB:CC:DD:EE:FF"] in calls  # tried once more
+
+    def test_volume_changed_on_the_headset_is_reported(self, monkeypatch) -> None:
+        import brailce.audio.bluetooth as bt
+        text = ("Simple mixer control 'AirPods Pro A2DP',0\n  Capabilities: pvolume pswitch\n"
+                "  Front Left: Playback {v} [{p}%] [on]\n  Front Right: Playback {v} [{p}%] [on]\n")
+        level = {"p": 100}
+        monkeypatch.setattr(bt, "_run", lambda cmd, timeout=10.0: text.format(v=127, p=level["p"]))
+        heard = []
+        monkeypatch.setattr(BluetoothAudio, "volume_listener", heard.append)
+        monkeypatch.setattr(BluetoothAudio, "_volume", None)
+        BluetoothAudio._check_volume()      # first reading: the starting point
+        BluetoothAudio._check_volume()      # unchanged
+        assert heard == []
+        level["p"] = 60
+        BluetoothAudio._check_volume()
+        assert heard == [60]
