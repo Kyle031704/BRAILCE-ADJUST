@@ -61,6 +61,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "en": "No Bluetooth headphones found.",
         "fil": "Walang nahanap na Bluetooth headphones.",
     },
+    "BT_NO_SOUND": {
+        "en": "The headphones are connected, but the sound cannot be sent to them.",
+        "fil": "Nakakonekta ang headphones pero walang tunog.",
+    },
     "BT_OFF": {
         "en": "Bluetooth headphones off. Using the speaker.",
         "fil": "Hindi na gamit ang Bluetooth headphones. Speaker na ang gamit.",

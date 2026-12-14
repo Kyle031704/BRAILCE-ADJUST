@@ -13,7 +13,19 @@
 # When no headset is connected the sound comes from the USB audio device or the speaker
 # as before.
 #
+# It also (each with a backup / easy undo):
+#   - stops the desktop sound server (PipeWire / WirePlumber) from taking the headset
+#     for itself. That is the usual reason for "the headset says connected but there
+#     is no sound": the headset can only be used by one of the two;
+#   - sets the Pi's Bluetooth to classic mode (ControllerMode = bredr), which AirPods
+#     and some other earbuds need to pair and connect properly.
+#
+# Check afterwards / when there is no sound:  sudo bash tools/bluetooth_check.sh
+#
 # Undo: sudo apt-get remove bluez-alsa-utils
+#       sudo rm -f /etc/wireplumber/bluetooth.lua.d/51-brailce-no-bluetooth.lua \
+#                  /etc/wireplumber/wireplumber.conf.d/51-brailce-no-bluetooth.conf
+#       sudo cp /etc/bluetooth/main.conf.brailce-bak /etc/bluetooth/main.conf
 # ========================================================
 set -e
 
@@ -55,8 +67,43 @@ if [ -n "$BIN" ] && "$BIN" --help 2>&1 | grep -q -- "--keep-alive"; then
     cat > "$DROPIN" <<CONF
 [Service]
 ExecStart=
-ExecStart=${BIN} -S -p a2dp-source --keep-alive=20
+ExecStart=${BIN} -S -p a2dp-source --keep-alive=60
 CONF
+fi
+
+# ---- The desktop sound server must not take the headset ----
+# WirePlumber 0.4 (Bookworm) reads the .lua file, 0.5 (newer) the .conf file.
+mkdir -p /etc/wireplumber/bluetooth.lua.d /etc/wireplumber/wireplumber.conf.d
+cat > /etc/wireplumber/bluetooth.lua.d/51-brailce-no-bluetooth.lua <<'CONF'
+-- Brailce: Bluetooth headsets are used through bluez-alsa, not PipeWire
+bluez_monitor.enabled = false
+CONF
+cat > /etc/wireplumber/wireplumber.conf.d/51-brailce-no-bluetooth.conf <<'CONF'
+# Brailce: Bluetooth headsets are used through bluez-alsa, not PipeWire
+wireplumber.profiles = {
+  main = {
+    monitor.bluez = disabled
+    monitor.bluez-midi = disabled
+  }
+}
+CONF
+pkill -x wireplumber 2>/dev/null || true   # it starts again by itself, now without Bluetooth
+echo "Desktop sound server: Bluetooth left to Brailce."
+
+# ---- Classic Bluetooth only (AirPods and some earbuds do not connect otherwise) ----
+MAIN=/etc/bluetooth/main.conf
+if [ -f "$MAIN" ]; then
+    [ -f "${MAIN}.brailce-bak" ] || cp "$MAIN" "${MAIN}.brailce-bak"
+    if grep -qE '^[#[:space:]]*ControllerMode[[:space:]]*=' "$MAIN"; then
+        sed -i -E '0,/^[#[:space:]]*ControllerMode[[:space:]]*=.*/s//ControllerMode = bredr/' "$MAIN"
+    elif grep -q '^\[General\]' "$MAIN"; then
+        sed -i '/^\[General\]/a ControllerMode = bredr' "$MAIN"
+    else
+        printf '\n[General]\nControllerMode = bredr\n' >> "$MAIN"
+    fi
+    echo "Bluetooth mode: $(grep -E '^ControllerMode' "$MAIN")"
+    systemctl restart bluetooth
+    sleep 2
 fi
 systemctl daemon-reload
 systemctl enable "$SVC"
@@ -76,13 +123,17 @@ echo ""
 echo "== Result =="
 systemctl is-active "$SVC" && echo "Bluetooth audio service: OK ($SVC)"
 bluetoothctl show | grep -E "Powered|Name" || true
-if pgrep -x wireplumber >/dev/null 2>&1 || pgrep -x pulseaudio >/dev/null 2>&1; then
+if pgrep -x pulseaudio >/dev/null 2>&1; then
     echo ""
-    echo "NOTE: the desktop sound server (PipeWire / PulseAudio) is also running and can"
-    echo "take the headset for itself. If the headset connects but Brailce still plays on"
-    echo "the speaker, set the Pi to start without the desktop:"
-    echo "  sudo raspi-config  ->  System Options  ->  Boot / Auto Login  ->  Console"
+    echo "NOTE: PulseAudio is running and can take the headset for itself. If the headset"
+    echo "connects but there is no sound, set the Pi to start without the desktop:"
+    echo "  sudo bash tools/setup_power_save.sh"
 fi
 echo ""
-echo "Now restart Brailce:  sudo systemctl restart brailce.service"
+echo "If a headset that was paired before still does not connect, remove it and pair again:"
+echo "  bluetoothctl devices Paired          # shows  Device XX:XX:XX:XX:XX:XX name"
+echo "  bluetoothctl remove XX:XX:XX:XX:XX:XX"
+echo ""
+echo "Now restart the device:  sudo reboot"
 echo "Then put the headset in pairing mode, type BT and press Enter in Free Input Mode."
+echo "No sound?  sudo bash tools/bluetooth_check.sh   and send the whole output."

@@ -573,7 +573,12 @@ class BrailceApp:
                 say("BT_SEARCHING")
                 ok, name = BluetoothAudio.connect()
                 logger.info("Bluetooth connect: %s %s", "ok" if ok else "none found", name)
-                say("BT_CONNECTED" if ok else "BT_NOT_FOUND")
+                if ok:
+                    say("BT_CONNECTED")
+                elif BluetoothAudio.last_problem == "no_sound":
+                    say("BT_NO_SOUND")  # connected to the Pi, but no sound channel
+                else:
+                    say("BT_NOT_FOUND")
             except Exception:
                 logger.exception("Bluetooth command failed.")
 

@@ -486,7 +486,7 @@ class TestBluetooth:
         made = []
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(AudioDeviceCoordinator, "_run_aplay",
-                            classmethod(lambda cls, cmd, owner, timeout: made.append(cmd) or True))
+                            classmethod(lambda cls, cmd, owner, timeout, errors=None: made.append(cmd) or True))
         monkeypatch.setattr(audio_device, "_playback_cards", lambda: ("1", "2"))
         monkeypatch.setattr(BluetoothAudio, "_device", "bluealsa:DEV=AA:BB:CC:11:22:33,PROFILE=a2dp")
         assert AudioDeviceCoordinator.play_wav_file(str(wav))
@@ -497,7 +497,7 @@ class TestBluetooth:
         wav.write_bytes(b"RIFF0000WAVE")
         made = []
 
-        def fake(cls, cmd, owner, timeout):
+        def fake(cls, cmd, owner, timeout, errors=None):
             made.append(cmd)
             return "bluealsa" not in " ".join(cmd)
 
@@ -507,3 +507,119 @@ class TestBluetooth:
         monkeypatch.setattr(BluetoothAudio, "_device", "bluealsa:DEV=AA:BB:CC:11:22:33,PROFILE=a2dp")
         assert AudioDeviceCoordinator.play_wav_file(str(wav))
         assert len(made) == 2 and made[1][:2] == ["aplay", "-q"]
+
+
+# ---------------------------------------------------------------------------
+# Backspace answers at once; a stopped sound is not played again; Bluetooth lead-in
+# ---------------------------------------------------------------------------
+
+class _FakeProc:
+    """An aplay that 'plays' until it is terminated."""
+
+    def __init__(self) -> None:
+        import threading
+        self._done = threading.Event()
+        self.returncode = None
+        self.started = threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.started.set()
+        if not self._done.wait(timeout if timeout is not None else 5):
+            raise audio_device.subprocess.TimeoutExpired("aplay", timeout)
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+        self._done.set()
+
+    kill = terminate
+
+
+class TestInterruptAndBluetooth:
+    def test_backspace_feedback_stops_what_is_being_said(self) -> None:
+        from brailce.tests.test_speech_service import MockEngine
+        engine = MockEngine("Piper (Mock)")
+        service = SpeechService(character_engine=engine, text_engine=engine)
+        service.speak_deleted("A")
+        assert engine.stopped
+
+    def test_interrupt_does_not_wait_and_is_not_replayed(self, monkeypatch, tmp_path) -> None:
+        import threading
+        import time
+        wav = tmp_path / "a.wav"
+        wav.write_bytes(b"RIFF")
+        procs = []
+
+        def popen(cmd, **kwargs):
+            procs.append((cmd, _FakeProc()))
+            return procs[-1][1]
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(audio_device.subprocess, "Popen", popen)
+        monkeypatch.setattr(audio_device, "_find_bluetooth_audio_device", lambda: None)
+        monkeypatch.setattr(audio_device, "_find_usb_audio_device", lambda: None)
+        result = []
+        player = threading.Thread(
+            target=lambda: result.append(AudioDeviceCoordinator.play_wav_file(str(wav), owner="t", timeout=5)))
+        player.start()
+        for _ in range(100):
+            if procs and procs[0][1].started.is_set():
+                break
+            time.sleep(0.01)
+        start = time.monotonic()
+        AudioDeviceCoordinator.interrupt_active()
+        assert time.monotonic() - start < 1.0  # did not wait for the clip to end
+        player.join(2)
+        assert result == [False]
+        assert len(procs) == 1  # not started again on another output
+
+    def test_lead_in_copy_starts_with_silence(self, tmp_path) -> None:
+        import wave
+        src = tmp_path / "s.wav"
+        with wave.open(str(src), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
+            w.writeframes(b"\x10\x20" * 2205)
+        out = audio_device._with_lead_in(str(src), 500)
+        with wave.open(out, "rb") as w:
+            assert w.getframerate() == 22050 and w.getnchannels() == 1
+            assert w.getnframes() == 2205 + 11025
+            assert w.readframes(11025) == bytes(22050)
+            assert w.readframes(1) == b"\x10\x20"
+
+    def test_lead_in_only_after_a_quiet_time(self, monkeypatch, tmp_path) -> None:
+        import time
+        import wave
+        src = tmp_path / "s.wav"
+        with wave.open(str(src), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
+            w.writeframes(b"\x10\x20" * 100)
+        monkeypatch.setattr(AudioDeviceCoordinator, "BT_IDLE_S", 10.0)
+        monkeypatch.setattr(AudioDeviceCoordinator, "_bt_last_end", time.monotonic())
+        assert AudioDeviceCoordinator._bluetooth_file(str(src)) == str(src)
+        monkeypatch.setattr(AudioDeviceCoordinator, "_bt_last_end", time.monotonic() - 60)
+        assert AudioDeviceCoordinator._bluetooth_file(str(src)) != str(src)
+
+    @pytest.mark.parametrize("info,expected", [
+        ("Device AA\n\tName: X\n\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)", True),
+        ("Device AA\n\tName: Thing\n\tClass: 0x00240418\n", True),      # headphones
+        ("Device AA\n\tName: AirPods Pro\n", True),                     # no services told yet
+        ("Device AA\n\tName: Keyboard K380\n\tClass: 0x00000540\n\tIcon: input-keyboard", False),
+        ("Device AA\n\tName: Phone\n\tClass: 0x005a020c\n\tIcon: phone", False),
+    ])
+    def test_which_devices_are_headsets(self, info, expected) -> None:
+        assert BluetoothAudio._is_audio(info) is expected
+
+    def test_connected_without_sound_channel_is_reported(self, monkeypatch) -> None:
+        import brailce.audio.bluetooth as bt
+        calls = []
+        monkeypatch.setattr(bt, "_run", lambda cmd, timeout=10.0: calls.append(cmd) or "")
+        monkeypatch.setattr(bt.time, "sleep", lambda s: None)
+        monkeypatch.setattr(BluetoothAudio, "_wait_for_pcm", classmethod(lambda cls, t: False))
+        monkeypatch.setattr(BluetoothAudio, "_info", staticmethod(lambda mac: "Connected: yes"))
+        monkeypatch.setattr(BluetoothAudio, "last_problem", "")
+        assert BluetoothAudio._link("AA:BB:CC:DD:EE:FF", 1.0) is False
+        assert BluetoothAudio.last_problem == "no_sound"
+        assert ["bluetoothctl", "disconnect", "AA:BB:CC:DD:EE:FF"] in calls  # tried once more

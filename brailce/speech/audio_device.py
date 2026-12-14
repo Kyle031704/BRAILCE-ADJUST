@@ -82,6 +82,38 @@ def _find_bluetooth_audio_device() -> Optional[str]:
         return None
 
 
+def _with_lead_in(path: str, lead_ms: int) -> Optional[str]:
+    """A cached copy of the WAV at ``path`` that starts with ``lead_ms`` of silence
+    (same format), or None when it cannot be made."""
+    import hashlib
+    import wave
+    try:
+        st = os.stat(path)
+        key = f"{os.path.abspath(path)}|{st.st_mtime_ns}|{st.st_size}|{lead_ms}"
+        folder = os.path.join(tempfile.gettempdir(), "brailce_bt")
+        os.makedirs(folder, exist_ok=True)
+        out = os.path.join(folder, hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".wav")
+        if os.path.isfile(out):
+            return out
+        with wave.open(path, "rb") as src:
+            params = src.getparams()
+            frames = src.readframes(src.getnframes())
+        silence = bytes(int(params.framerate * lead_ms / 1000) * params.sampwidth * params.nchannels)
+        if params.sampwidth == 1:  # 8-bit WAV is unsigned: silence is 0x80
+            silence = b"\x80" * len(silence)
+        tmp = f"{out}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with wave.open(tmp, "wb") as dst:
+            dst.setnchannels(params.nchannels)
+            dst.setsampwidth(params.sampwidth)
+            dst.setframerate(params.framerate)
+            dst.writeframes(silence + frames)
+        os.replace(tmp, out)
+        return out
+    except Exception as exc:
+        logger.debug("Lead-in copy failed for %s: %s", path, exc)
+        return None
+
+
 def _find_best_alsa_device() -> Optional[str]:
     """Best hardware playback device: plugged-in USB headphones/speaker first
     (when preferred), else the I2S DAC (MAX98357A), else any USB card."""
@@ -121,8 +153,21 @@ class AudioDeviceCoordinator:
     prefer_usb: bool = True
 
     _lock = threading.RLock()
+    # Guards only _active_process / _active_owner. The playback lock above is held by
+    # the playing thread for the whole clip, so interrupt_active() must not need it:
+    # it used to, and an "interrupt" then waited until the clip had finished.
+    _state_lock = threading.Lock()
     _active_process: Optional[subprocess.Popen] = None
     _active_owner: Optional[str] = None
+
+    # Bluetooth: a headset that has been silent for a while takes a moment to start
+    # playing again and swallows the start of the sound (a single letter completely).
+    # After BT_IDLE_S without sound the next clip therefore starts with BT_LEAD_IN_MS
+    # of silence. None = work the idle time out from the bluez-alsa keep-alive setting.
+    BT_LEAD_IN_MS: int = 700
+    BT_IDLE_S: Optional[float] = None
+    _bt_last_end: float = 0.0
+    _bt_last_warning: float = 0.0
 
     @classmethod
     def set_volume(cls, volume: int) -> None:
@@ -158,14 +203,14 @@ class AudioDeviceCoordinator:
     @classmethod
     def register_process(cls, proc: subprocess.Popen, owner: str) -> None:
         """Register the currently playing audio process."""
-        with cls._lock:
+        with cls._state_lock:
             cls._active_process = proc
             cls._active_owner = owner
 
     @classmethod
     def unregister_process(cls, proc: Optional[subprocess.Popen] = None) -> None:
         """Unregister the active audio process upon completion."""
-        with cls._lock:
+        with cls._state_lock:
             if proc is None or cls._active_process is proc:
                 cls._active_process = None
                 cls._active_owner = None
@@ -173,46 +218,62 @@ class AudioDeviceCoordinator:
     @classmethod
     def interrupt_active(cls, target_owner: Optional[str] = None) -> None:
         """
-        Immediately terminate the currently playing audio process.
-        Gives the hardware a moment to reset the I2S DMA buffer cleanly.
+        Immediately terminate the currently playing audio process (it is not played
+        again on another output). Gives the hardware a moment to reset the I2S DMA
+        buffer cleanly. Does not wait for the playback lock.
         """
-        with cls._lock:
+        with cls._state_lock:
             proc = cls._active_process
+            if proc is None or (target_owner is not None and cls._active_owner != target_owner):
+                return
             owner = cls._active_owner
-            if proc is not None:
-                if target_owner is None or owner == target_owner:
+            cls._active_process = None
+            cls._active_owner = None
+            try:
+                proc._brailce_interrupted = True  # read by _run_aplay: no retry elsewhere
+            except Exception:
+                pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=0.2)
+                except Exception:
+                    proc.kill()
                     try:
-                        if proc.poll() is None:
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=0.2)
-                            except Exception:
-                                proc.kill()
-                                try:
-                                    proc.wait(timeout=0.1)
-                                except Exception:
-                                    pass
-                    except Exception as exc:
-                        logger.debug("Error interrupting active audio process (%s): %s", owner, exc)
-                    finally:
-                        cls._active_process = None
-                        cls._active_owner = None
-                        # Allow ALSA I2S DMA clock to settle before the next audio stream opens
-                        time.sleep(0.05)
+                        proc.wait(timeout=0.1)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.debug("Error interrupting active audio process (%s): %s", owner, exc)
+        finally:
+            # Allow ALSA I2S DMA clock to settle before the next audio stream opens
+            time.sleep(0.05)
 
     @classmethod
-    def _run_aplay(cls, cmd: list, owner: str, timeout: float) -> bool:
-        """Run one aplay invocation, registering the process. Returns True on clean exit 0."""
+    def _run_aplay(cls, cmd: list, owner: str, timeout: float,
+                   errors: Optional[list] = None) -> Optional[bool]:
+        """Run one aplay invocation, registering the process. True on clean exit 0,
+        False on failure, None when it was stopped by interrupt_active() (the caller
+        must then not play the file on another output). With ``errors`` (a list) aplay's
+        error text is appended to it."""
         proc = None
         try:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if errors is not None else subprocess.DEVNULL,
             )
             cls.register_process(proc, owner)
-            proc.wait(timeout=timeout)
+            if errors is not None:
+                _out, err = proc.communicate(timeout=timeout)
+                if err and proc.returncode != 0:
+                    errors.append(err.decode("utf-8", "replace").strip()[-300:])
+            else:
+                proc.wait(timeout=timeout)
+            if getattr(proc, "_brailce_interrupted", False) is True:
+                return None
             if proc.returncode == 0:
                 time.sleep(0.12)  # Allow ALSA hardware ring buffer to completely drain to DAC
                 return True
@@ -222,15 +283,53 @@ class AudioDeviceCoordinator:
             if proc and proc.poll() is None:
                 try:
                     proc.kill()
+                    proc.wait(timeout=1.0)
                 except Exception:
                     pass
+            if errors is not None:
+                errors.append(f"no answer after {timeout:.0f} s")
             logger.debug("Playback timeout for: %s", cmd[-1])
             return False
         except Exception as exc:
+            if proc is not None and getattr(proc, "_brailce_interrupted", False) is True:
+                return None
             logger.debug("aplay failed for %s: %s", cmd[-1], exc)
             return False
         finally:
             cls.unregister_process(proc)
+
+    # ---- Bluetooth helpers ----
+
+    @classmethod
+    def _bluetooth_idle_limit(cls) -> float:
+        """Seconds of silence after which the headset needs the lead-in again."""
+        if cls.BT_IDLE_S is not None:
+            return float(cls.BT_IDLE_S)
+        try:
+            from brailce.audio.bluetooth import BluetoothAudio
+            keep = BluetoothAudio.keep_alive_seconds()
+        except Exception:
+            keep = 0.0
+        # Link kept open by bluez-alsa: only after a real pause. Not kept open: always.
+        return max(0.0, min(12.0, keep - 3.0)) if keep > 0 else 0.0
+
+    @classmethod
+    def _bluetooth_file(cls, path: str) -> str:
+        """``path``, or a copy that starts with silence when the headset has been quiet."""
+        if cls.BT_LEAD_IN_MS <= 0 or time.monotonic() - cls._bt_last_end <= cls._bluetooth_idle_limit():
+            return path
+        return _with_lead_in(path, cls.BT_LEAD_IN_MS) or path
+
+    @classmethod
+    def _bluetooth_failed(cls, device: str, errors: list) -> None:
+        """Say in the log why the headset did not play (at most once a minute)."""
+        now = time.monotonic()
+        if now - cls._bt_last_warning < 60.0:
+            return
+        cls._bt_last_warning = now
+        logger.warning("Bluetooth headset did not play (%s): %s - using the speaker. "
+                       "Check with: sudo bash tools/bluetooth_check.sh",
+                       device, "; ".join(e for e in errors if e) or "aplay failed")
 
     @classmethod
     def play_wav_file(
@@ -256,22 +355,41 @@ class AudioDeviceCoordinator:
         # Bluetooth headphones connected, or USB headphones / speaker plugged in: play
         # the original file there first (Bluetooth before USB).
         if sys.platform != "win32":
-            for ext_dev in (_find_bluetooth_audio_device(), _find_usb_audio_device()):
+            bt_dev = _find_bluetooth_audio_device()
+            for ext_dev in (bt_dev, _find_usb_audio_device()):
                 if not ext_dev:
                     continue
                 from brailce.speech.speaker_master import SpeakerMaster
+                is_bt = ext_dev is bt_dev
+                one_off = os.path.abspath(wav_path).startswith(os.path.abspath(tempfile.gettempdir()))
                 ext_path = SpeakerMaster.mastered_path(wav_path, boost=False)
+                made = [ext_path] if ext_path != wav_path else []
+                errors: Optional[list] = [] if is_bt else None
                 try:
                     with cls._lock:
-                        if cls._run_aplay(["aplay", "-D", ext_dev, "-q", ext_path], owner, timeout):
-                            return True
+                        play_path = ext_path
+                        if is_bt:
+                            play_path = cls._bluetooth_file(ext_path)
+                            if play_path != ext_path:
+                                made.append(play_path)
+                        cmd = ["aplay", "-D", ext_dev, "-q", play_path]
+                        result = (cls._run_aplay(cmd, owner, timeout, errors) if is_bt
+                                  else cls._run_aplay(cmd, owner, timeout))
+                        if is_bt and result is not False:
+                            cls._bt_last_end = time.monotonic()
+                    if result is None:
+                        return False  # stopped on purpose: not again on the speaker
+                    if result:
+                        return True
                 finally:
-                    if ext_path != wav_path and os.path.abspath(wav_path).startswith(
-                            os.path.abspath(tempfile.gettempdir())):
-                        try:
-                            os.remove(ext_path)
-                        except OSError:
-                            pass
+                    if one_off:  # one-off live TTS file: do not keep its copies
+                        for path in made:
+                            try:
+                                os.remove(path)
+                            except OSError:
+                                pass
+                if is_bt:
+                    cls._bluetooth_failed(ext_dev, errors or [])
                 logger.debug("Playback on %s failed; trying the next output.", ext_dev)
 
         # Optional loudness mastering (speech.loudness_boost_db > 0): play a mastered
@@ -284,7 +402,10 @@ class AudioDeviceCoordinator:
         if sys.platform != "win32":
             try:
                 with cls._lock:
-                    if cls._run_aplay(["aplay", "-q", play_path], owner, timeout):
+                    result = cls._run_aplay(["aplay", "-q", play_path], owner, timeout)
+                    if result is None:
+                        return False  # stopped on purpose: no second try
+                    if result:
                         return True
                     best_dev = _find_best_alsa_device()
                     if best_dev:

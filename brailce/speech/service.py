@@ -287,6 +287,13 @@ class SpeechService(SpeechEngine):
         if not character or self._behavior == "completed_text_only":
             return
         lang = self._language
+        # Backspace answers at once: whatever is still being said or waiting (the letter
+        # just typed, earlier "deleted" clips when Backspace is pressed several times)
+        # is dropped, so only the newest deletion is heard, without a queue building up.
+        try:
+            self.stop()
+        except Exception:
+            logger.debug("Could not stop speech before the deleted feedback.", exc_info=True)
         joined = self._deleted_clip(character)
         if joined:
             self.filipino_engine.enqueue_wav(joined)

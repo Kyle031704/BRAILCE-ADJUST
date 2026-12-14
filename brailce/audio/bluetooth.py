@@ -20,6 +20,7 @@ A paired headset reconnects by itself when it is switched on near the device.
 
 from __future__ import annotations
 
+import glob
 import logging
 import re
 import shutil
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 _MAC_RE = re.compile(r"([0-9A-F]{2}(?::[0-9A-F]{2}){5})", re.I)
 _PCM_RE = re.compile(r"^(bluealsa:[^\s]*DEV=([0-9A-F:]{17})[^\s]*PROFILE=a2dp[^\s]*)", re.I)
 AUDIO_SINK_UUID = "0000110b"
+# Names that are a headset even when the device has not told its services yet
+_AUDIO_NAME_RE = re.compile(r"airpods|buds|headphone|headset|earphone|earbud|speaker|beats|jbl|sony|bose", re.I)
+_KEEP_ALIVE_RE = re.compile(r"--(?:a2dp-)?keep-alive[= ](\d+(?:\.\d+)?)")
 
 
 def _run(cmd: List[str], timeout: float = 10.0) -> str:
@@ -57,6 +61,11 @@ class BluetoothAudio:
     _monitor: Optional[threading.Thread] = None
     _monitor_stop = threading.Event()
     _busy = threading.Lock()            # one connect / disconnect at a time
+    _keep_alive: Optional[float] = None
+    # Why the last connect() did not give sound: "" | "no_device" | "no_sound"
+    # ("no_sound" = the headset is connected to the Pi but bluez-alsa has no sound
+    # channel to it, e.g. the desktop sound server took the headset).
+    last_problem: str = ""
 
     # ---- availability ----
 
@@ -64,6 +73,23 @@ class BluetoothAudio:
     def available(cls) -> bool:
         """True when the Pi has what Bluetooth audio needs (bluetoothctl + bluez-alsa)."""
         return bool(shutil.which("bluetoothctl") and shutil.which("bluealsa-aplay"))
+
+    @classmethod
+    def keep_alive_seconds(cls) -> float:
+        """How long bluez-alsa keeps the link to the headset open after a sound (0 =
+        it closes at once), as set by tools/setup_bluetooth_audio.sh."""
+        if cls._keep_alive is None:
+            value = 0.0
+            for path in glob.glob("/etc/systemd/system/blue*alsa*.service.d/*.conf"):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        m = _KEEP_ALIVE_RE.search(f.read())
+                    if m:
+                        value = float(m.group(1))
+                except (OSError, ValueError):
+                    pass
+            cls._keep_alive = value
+        return cls._keep_alive
 
     # ---- playback device ----
 
@@ -84,10 +110,23 @@ class BluetoothAudio:
     @classmethod
     def refresh(cls) -> Optional[str]:
         device, mac = cls._read_pcm()
-        if device != cls._device:
+        changed = device != cls._device
+        if changed:
             logger.info("Bluetooth audio: %s", f"using {mac}" if device else "headset gone, using the speaker")
         cls._device, cls._device_mac = device, mac
+        if changed and device:
+            cls._full_volume()
         return device
+
+    @staticmethod
+    def _full_volume() -> None:
+        """bluez-alsa has its own volume for each headset, and some headsets (AirPods)
+        start it low or muted. Set it to full: Brailce's own volume (Space with + / -)
+        is what makes the sound louder or softer."""
+        for line in _run(["amixer", "-D", "bluealsa", "scontrols"], timeout=4.0).splitlines():
+            m = re.search(r"'([^']+)'", line)
+            if m and "a2dp" in m.group(1).lower():
+                _run(["amixer", "-D", "bluealsa", "sset", m.group(1), "100%", "unmute"], timeout=4.0)
 
     @classmethod
     def start_monitor(cls) -> bool:
@@ -139,7 +178,19 @@ class BluetoothAudio:
     @staticmethod
     def _is_audio(info: str) -> bool:
         low = info.lower()
-        return AUDIO_SINK_UUID in low or "audio sink" in low or "icon: audio-" in low
+        if AUDIO_SINK_UUID in low or "audio sink" in low or "icon: audio-" in low:
+            return True
+        # Class of device: major class 4 = audio / video (headset, headphones, speaker)
+        m = re.search(r"class:\s*0x([0-9a-f]+)", low)
+        if m and (int(m.group(1), 16) >> 8) & 0x1F == 4:
+            return True
+        # A new headset may not have told its services yet: go by its name
+        m = re.search(r"^\s*(?:name|alias):\s*(.+)$", low, re.M)
+        return bool(m and _AUDIO_NAME_RE.search(m.group(1)))
+
+    @staticmethod
+    def _is_connected(info: str) -> bool:
+        return bool(re.search(r"^\s*Connected:\s*yes", info, re.M | re.I))
 
     @staticmethod
     def _rssi(info: str) -> int:
@@ -163,16 +214,37 @@ class BluetoothAudio:
     # ---- connect / disconnect ----
 
     @classmethod
+    def _link(cls, mac: str, wait: float) -> bool:
+        """Connect to a paired headset and wait for its sound channel. A headset that
+        is connected but gives no sound channel is disconnected and tried once more."""
+        for attempt in (1, 2):
+            _run(["bluetoothctl", "connect", mac], timeout=15.0)
+            if cls._wait_for_pcm(wait):
+                return True
+            if not cls._is_connected(cls._info(mac)):
+                return False  # switched off / out of range
+            cls.last_problem = "no_sound"
+            logger.warning("Bluetooth: %s is connected but bluez-alsa has no sound channel "
+                           "to it (try %d). Run: sudo bash tools/bluetooth_check.sh", mac, attempt)
+            if attempt == 1:
+                _run(["bluetoothctl", "disconnect", mac], timeout=10.0)
+                time.sleep(2.0)
+        return False
+
+    @classmethod
     def connect(cls) -> Tuple[bool, str]:
         """Connect a headset: a paired one that is switched on, else a new one in
-        pairing mode. Returns (connected, device name). Takes up to about 40 s."""
+        pairing mode. Returns (connected, device name); ``last_problem`` says why not.
+        Takes up to about a minute."""
         if not cls.available():
             return False, ""
         if not cls._busy.acquire(blocking=False):
             return bool(cls._device), ""
         try:
+            cls.last_problem = ""
             _run(["rfkill", "unblock", "bluetooth"], timeout=4.0)
             _run(["bluetoothctl", "power", "on"], timeout=6.0)
+            _run(["bluetoothctl", "pairable", "on"], timeout=6.0)
             if cls.refresh():
                 return True, cls._name(cls._info(cls._device_mac or ""), cls._device_mac or "")
 
@@ -181,8 +253,7 @@ class BluetoothAudio:
                 info = cls._info(mac)
                 if not cls._is_audio(info):
                     continue
-                _run(["bluetoothctl", "connect", mac], timeout=12.0)
-                if cls._wait_for_pcm(4.0):
+                if cls._link(mac, 6.0):
                     return True, cls._name(info, mac)
 
             # 2. A new headset in pairing mode: the nearest audio device found
@@ -197,13 +268,18 @@ class BluetoothAudio:
                 if cls._is_audio(info):
                     found.append((cls._rssi(info), mac, cls._name(info, mac)))
             found.sort(reverse=True)
+            logger.info("Bluetooth: new audio devices found: %s",
+                        ", ".join(f"{name} ({mac})" for _r, mac, name in found) or "none")
             for _rssi, mac, name in found[:3]:
                 logger.info("Bluetooth: pairing with %s (%s)", name, mac)
-                _run(["bluetoothctl", "pair", mac], timeout=20.0)
+                out = _run(["bluetoothctl", "pair", mac], timeout=25.0)
+                if "successful" not in out.lower() and "alreadyexists" not in out.lower():
+                    logger.warning("Bluetooth: pairing with %s did not finish: %s", name, out.strip()[-200:])
                 _run(["bluetoothctl", "trust", mac], timeout=6.0)
-                _run(["bluetoothctl", "connect", mac], timeout=12.0)
-                if cls._wait_for_pcm(cls.CONNECT_WAIT_S):
+                if cls._link(mac, cls.CONNECT_WAIT_S):
                     return True, name
+            if not cls.last_problem:
+                cls.last_problem = "no_device"
             return False, ""
         finally:
             cls._busy.release()

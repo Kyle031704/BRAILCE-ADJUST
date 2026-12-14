@@ -229,6 +229,8 @@ Brailce operates across four distinct modes, toggled cyclically using the physic
 #### Function 24c: Bluetooth Headphones
 * **Setup (once):** `sudo bash tools/setup_bluetooth_audio.sh` (installs bluez-alsa).
 * **Trigger:** In Free Input type **BT** then Enter with the headset in pairing mode: it is paired and connected (`brailce/audio/bluetooth.py`). A paired headset reconnects by itself. **BTOFF** then Enter goes back to the speaker. Output order: Bluetooth headset, USB audio, built-in speaker.
+* **No sound in the headset:** `sudo bash tools/bluetooth_check.sh` shows the state and plays a test tone. The setup script also keeps the desktop sound server (PipeWire) away from the headset and sets classic Bluetooth (needed by AirPods); run it again after an update. After a quiet time the first sound starts with a short silence so the headset does not swallow it.
+* **Battery / start-up:** `sudo bash tools/setup_power_save.sh` (start without the desktop, unused services off, Wi-Fi power saving; `--undo` to go back) and `sudo bash tools/setup_fast_boot.sh`.
 
 #### Function 24b: Freeze Watchdog (auto restart)
 * **Internal Process:** `sudo bash tools/setup_watchdog.sh` (once) turns on two watchdogs. When the Brailce program freezes (no screen, no sound, keys do nothing), systemd restarts it after 10 s. When the whole Pi freezes (e.g. overheating or low voltage), the Pi hardware watchdog reboots it after 10 s. The app also restarts itself when a key press is stuck for 10 s, saving a report to `/root/.brailce_last_hang` (`brailce/core/watchdog.py`). CPU temperature and under-voltage flags go to `/root/.brailce_health.log` every minute.
