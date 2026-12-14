@@ -56,61 +56,26 @@ if [ -z "$SVC" ]; then
 fi
 BIN="$(command -v bluealsad || command -v bluealsa || true)"
 
-# Keep the Bluetooth link open between sounds. Brailce plays many short recordings
-# (one per letter); without this the headset re-opens the link for each one and the
-# start of every letter is cut off.
+# Only the "send sound to a headset" role, and NO keep-alive: with keep-alive AirPods
+# stay silent when the sound channel is opened again (found on the device). Brailce
+# keeps one sound stream open by itself instead.
 DROPIN_DIR="/etc/systemd/system/${SVC}.service.d"
 DROPIN="${DROPIN_DIR}/brailce.conf"
 rm -f "$DROPIN"
-if [ -n "$BIN" ] && "$BIN" --help 2>&1 | grep -q -- "--keep-alive"; then
+if [ -n "$BIN" ]; then
     mkdir -p "$DROPIN_DIR"
     cat > "$DROPIN" <<CONF
 [Service]
 ExecStart=
-ExecStart=${BIN} -S -p a2dp-source --keep-alive=60
+ExecStart=${BIN} -S -p a2dp-source
 CONF
-fi
-
-# ---- The desktop sound server must not take the headset ----
-# WirePlumber 0.4 (Bookworm) reads the .lua file, 0.5 (newer) the .conf file.
-mkdir -p /etc/wireplumber/bluetooth.lua.d /etc/wireplumber/wireplumber.conf.d
-cat > /etc/wireplumber/bluetooth.lua.d/51-brailce-no-bluetooth.lua <<'CONF'
--- Brailce: Bluetooth headsets are used through bluez-alsa, not PipeWire
-bluez_monitor.enabled = false
-CONF
-cat > /etc/wireplumber/wireplumber.conf.d/51-brailce-no-bluetooth.conf <<'CONF'
-# Brailce: Bluetooth headsets are used through bluez-alsa, not PipeWire
-wireplumber.profiles = {
-  main = {
-    monitor.bluez = disabled
-    monitor.bluez-midi = disabled
-  }
-}
-CONF
-pkill -x wireplumber 2>/dev/null || true   # it starts again by itself, now without Bluetooth
-echo "Desktop sound server: Bluetooth left to Brailce."
-
-# ---- Classic Bluetooth only (AirPods and some earbuds do not connect otherwise) ----
-MAIN=/etc/bluetooth/main.conf
-if [ -f "$MAIN" ]; then
-    [ -f "${MAIN}.brailce-bak" ] || cp "$MAIN" "${MAIN}.brailce-bak"
-    if grep -qE '^[#[:space:]]*ControllerMode[[:space:]]*=' "$MAIN"; then
-        sed -i -E '0,/^[#[:space:]]*ControllerMode[[:space:]]*=.*/s//ControllerMode = bredr/' "$MAIN"
-    elif grep -q '^\[General\]' "$MAIN"; then
-        sed -i '/^\[General\]/a ControllerMode = bredr' "$MAIN"
-    else
-        printf '\n[General]\nControllerMode = bredr\n' >> "$MAIN"
-    fi
-    echo "Bluetooth mode: $(grep -E '^ControllerMode' "$MAIN")"
-    systemctl restart bluetooth
-    sleep 2
 fi
 systemctl daemon-reload
 systemctl enable "$SVC"
 systemctl restart "$SVC"
 sleep 2
 if ! systemctl is-active --quiet "$SVC"; then
-    echo "The keep-alive setting was not accepted; using the default settings."
+    echo "The Brailce settings were not accepted; using the default settings."
     rm -f "$DROPIN"
     systemctl daemon-reload
     systemctl restart "$SVC"

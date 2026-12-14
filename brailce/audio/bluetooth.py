@@ -176,6 +176,10 @@ class BluetoothAudio:
 
         def _loop() -> None:
             last_refresh = 0.0
+            try:
+                cls._auto_connect()
+            except Exception:
+                logger.debug("Bluetooth auto-connect failed.", exc_info=True)
             while not cls._monitor_stop.is_set():
                 try:
                     if time.monotonic() - last_refresh >= cls.POLL_SECONDS:
@@ -190,6 +194,23 @@ class BluetoothAudio:
         cls._monitor = threading.Thread(target=_loop, name="brailce-bluetooth", daemon=True)
         cls._monitor.start()
         return True
+
+    @classmethod
+    def _auto_connect(cls) -> None:
+        """Once at start-up: connect a headset that was paired before and is switched
+        on (earbuds such as AirPods do not connect to the Pi by themselves)."""
+        if cls.refresh() or not cls._busy.acquire(blocking=False):
+            return
+        try:
+            for mac in cls._devices("Paired"):
+                if not cls._is_audio(cls._info(mac)):
+                    continue
+                _run(["bluetoothctl", "connect", mac], timeout=15.0)
+                if cls._wait_for_pcm(6.0):
+                    logger.info("Bluetooth: %s connected at start-up.", mac)
+                    return
+        finally:
+            cls._busy.release()
 
     @classmethod
     def stop_monitor(cls) -> None:
@@ -398,7 +419,7 @@ class BluetoothStream:
     RATE = 44100
     CHUNK_BYTES = 882 * 4            # 20 ms of 16-bit stereo
     START_SILENCE_S = 0.9
-    IDLE_CLOSE_S = 120.0
+    IDLE_CLOSE_S = 600.0
     RETRY_AFTER_S = 5.0
 
     _lock = threading.Lock()
